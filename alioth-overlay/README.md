@@ -52,7 +52,7 @@ Flip 2 / Mini、MANGMI Air Y Pro / Pocket Max、AYN Thor Lite），与 alioth �
 | `usr/lib/systemd/system/alioth-super-migrate.service` | 只在 `alioth.supermigrate=1` 的 boot 镜像下运行一次（+ `basic.target.wants/`） |
 | `etc/systemd/logind.conf.d/99-alioth-suspend.conf` | 电源键直接 suspend；覆盖 Frame 的 `HandlePowerKey=ignore` |
 | `etc/systemd/system/alioth-wifi-recover.service` | 热重启后若 `NetworkManager`/`iwd` 没起来，在 `steamos-manager` 之后补启动（+ `multi-user.target.wants/`） |
-| `usr/lib/steamos-arm/tablet-charger-hold` | 充电器插入开机时保持黑屏充电，短按显示大号电量，长按 1.5 s 启动 SteamOS |
+| `usr/lib/steamos-arm/tablet-charger-hold` | 充电器插入开机时保持黑屏充电，短按显示大号电量（带 ssh 地址），长按 1.5 s 启动 SteamOS；保持期间起 sshd、维持 Wi-Fi 并拿住 sleep inhibitor，不然短按电源会被 logind 当成挂起，熄屏的手机就连不上了 |
 | `usr/lib/systemd/system/steamos-arm-tablet-charger.service` | 充电保持 unit，`xiaomi,alioth` 条件，display-manager 之前运行（+ `multi-user.target.wants/` enable 链接） |
 | `usr/lib/steamos-arm/alioth-steam-webhelper-offload` | 按游戏 `ALIOTH_UNLOAD_STEAMWEBHELPER=1` 标记卸载 Steam CEF，释放约 1 GB；等待 20 s 后卸下，退出时恢复 |
 | `usr/lib/systemd/user/alioth-steam-webhelper-offload.service` | Game Mode 用户服务，随 `gamescope-session.target` 启动 |

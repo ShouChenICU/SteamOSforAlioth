@@ -138,6 +138,17 @@ clamps CPU/GPU to their lowest clocks, shows a large battery/charge screen on
 a short Power press, starts SteamOS when Power is held, and powers off when
 the charger is removed.
 
+The hold is also reachable. It starts `sshd`, keeps Wi-Fi associated with
+802.11 power save off, and holds a block-mode sleep inhibitor for as long as
+it holds — otherwise a Power press to read the battery goes through
+systemd-logind as well (`HandlePowerKey=suspend`) and sleeps the phone with
+its radio off; `ath11k` here advertises no WoWLAN, so nothing can bring it
+back but a second Power press. Measured before that: a charge-mode session sat
+dark and unreachable for 21 wall-clock minutes, of which the phone spent 15
+seconds awake. The charge screen now prints the address to ssh to. An image
+that ships `sshd` disabled needs `touch /etc/alioth/charge-ssh`; the build's
+opt-in rule still decides whether a device has an ssh daemon at all.
+
 ### Build and verification
 
 The build and flash scripts are fully English, produce a sparse

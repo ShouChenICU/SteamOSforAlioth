@@ -392,6 +392,19 @@ SteamOS and the phone cannot sit dark while charging.
   restored on release, unplug, or display-manager start;
 - holding Power for 1.5 seconds releases the hold and starts SteamOS;
 - unplugging the charger powers off after 5 seconds;
+- **while held it stays reachable over the network**: `sshd` is started where
+  the image installed it (an image that ships it disabled opts in with
+  `touch /etc/alioth/charge-ssh`; the `ALIOTH_SSH_PUBKEY` opt-in in
+  `make-steamos-alioth.sh` still decides whether a device has an ssh daemon at
+  all), Wi-Fi is kept associated with 802.11 power save off, and a block-mode
+  sleep inhibitor is held for the duration and released with it. The reason is
+  measured, not guessed: the hold reads `KEY_POWER` from `/dev/input` without
+  grabbing it exclusively, so the same short press that shows the battery also
+  reaches systemd-logind, whose `HandlePowerKey=suspend` slept the phone with
+  its radio off — one charger-mode session ran 1281 wall seconds inside a
+  single s2idle suspend, and `ath11k` advertises no WoWLAN here, so only
+  another Power press got it back. The charge screen now prints the address to
+  ssh to, and `ssh_status` says `SSH NO IP` / `SSH STOPPED` when it cannot;
 - if a SteamOS session/display manager starts while the hold is still up, a
   watchdog restores the console/backlight and exits, so no Python process is
   left behind. The service itself is `Type=oneshot`, `RemainAfterExit=yes`;

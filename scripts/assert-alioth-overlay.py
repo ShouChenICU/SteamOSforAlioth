@@ -508,6 +508,14 @@ except OSError as exc:
 #      dark and shows the charge screen until Power is held. If the unit or its
 #      enable link is missing from alioth-overlay, the next image silently
 #      boots straight to SteamOS and the screen never appears.
+#
+#      It also has to stay reachable while it holds. Measured on the phone: a
+#      short Power press to read the battery reaches systemd-logind too
+#      (HandlePowerKey=suspend), which slept the phone with its Wi-Fi and left
+#      a charge-mode session 1281 wall seconds dark and unreachable; ath11k
+#      advertises no WoWLAN, so nothing woke it. So: block-mode sleep inhibitor,
+#      sshd started, Wi-Fi kept associated with 802.11 power save off, and all
+#      of it unwound on release.
 try:
     charger_src = io.open(CHARGER_SCRIPT, encoding="utf-8").read()
     charger_unit = io.open(CHARGER_SERVICE, encoding="utf-8").read()
@@ -532,6 +540,16 @@ else:
         and "scaling_max_freq" in charger_src
         and "available_frequencies" in charger_src
         and "restore_clocks" in charger_src
+        and "systemd-inhibit" in charger_src
+        and "--what=sleep" in charger_src
+        and "--mode=block" in charger_src
+        and "keepalive_up" in charger_src
+        and "keepalive_tick" in charger_src
+        and "keepalive_down" in charger_src
+        and '"sshd.service"' in charger_src
+        and "/etc/alioth/charge-ssh" in charger_src
+        and "power_save" in charger_src
+        and "ssh_status" in charger_src
         and "ConditionFirmware=|device-tree-compatible(xiaomi,alioth)" in charger_unit
         and "Before=display-manager.service" in charger_unit
         and "alioth-game-tune.service" in charger_unit
@@ -544,8 +562,8 @@ else:
         and charger_link
     )
     check("充电屏已进 alioth-overlay", charger_ok,
-          "脚本、alioth unit、enable 链接都在；含 watchdog" if charger_ok
-          else "充电屏配置不完整或缺少 enable 链接")
+          "脚本、alioth unit、enable 链接都在；含 watchdog 与 ssh/Wi-Fi 保活" if charger_ok
+          else "充电屏配置不完整，或缺少 enable 链接 / 保活（sshd、sleep inhibitor）")
 
 # 11d. Per-game low-RAM mode. The marker opts a game in; the user service must
 #      be pulled in by the Game Mode target, and the script must keep the 20 s

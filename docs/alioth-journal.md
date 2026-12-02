@@ -503,3 +503,48 @@ rebind 那一步是转折：它把"时序"整类假设一次性砍掉，而且�
 unbind。触摸一旦工作，每个上报事件漏约 20 字节。这是独立缺陷，等触摸能用了单独修 ——
 现在一起改会让这次实验说不清是哪一条起的作用。
 
+---
+
+## 2026-12-02 充电模式里的 ssh：黑屏不等于睡着，是手机真睡了
+
+症状：插充电器开机、熄屏充电那段时间 ssh 不进去；长按电源把 SteamOS 起来之后又能进了。
+
+第一个假设很自然 —— 充电保持 unit 是 `Before=display-manager.service`，大概把 sshd 一起
+挡住了。**单调时钟把它证伪了**：`journalctl -o short-monotonic` 显示 sshd 在 9.65 s 就
+"Server listening on 0.0.0.0 port 22"，而充电保持自己 10.04 s 才开始，wlan0 在 12.08 s 就
+associated。ssh 一直在，网络也一直在。
+
+真正有意思的是这两个数：充电保持跑了 15.7 s（`systemd-analyze blame`），但同一个 unit 的
+journal 墙钟从 22:27:05 走到 22:48:42 —— **1281 墙钟秒，15.7 单调秒**。这个差只有一个解释：
+CLOCK_MONOTONIC 在 s2idle 里是不走的，所以中间那 21 分钟手机在睡觉。往回找：
+
+```
+[   20.507581] tablet-charger-hold[897]: power key value=1
+[   20.523985] systemd-logind[838]: Suspending...
+[   21.056160] kernel: PM: suspend entry (s2idle)
+```
+
+**17 ms**。充电保持是 `os.open("/dev/input/eventN", O_RDONLY|O_NONBLOCK)`，没有 `EVIOCGRAB`，
+所以同一次"短按看电量"既被脚本读到，也进了 logind，而 `logind.conf.d/99-alioth-suspend.conf`
+的 `HandlePowerKey=suspend` 就把手机睡了 —— 连 Wi-Fi 一起。ath11k 这份固件不报 WoWLAN，
+magic packet 也唤不醒，只能再按一次电源。也就是说熄屏充电那 21 分钟里，手机既没在等 ssh，
+也根本没法被找到。
+
+修的是"保持期间别睡，而且要说清楚自己在哪"：
+
+- `systemd-inhibit --what=sleep --mode=block`，随 hold 取随放，`preexec_fn` 里加
+  `PR_SET_PDEATHSIG` —— `KillMode=none` 的 unit 不会替我收拾孩子，进程死了还留一把
+  全局 sleep 锁比没有锁更糟；
+- `ensure_sshd()` 只在镜像自己装了 sshd 的时候动手，`ALIOTH_SSH_PUBKEY` 那条 opt-in 规矩不变；
+  镜像里是 disabled 的，要 `touch /etc/alioth/charge-ssh` 才起；
+- 关掉 802.11 power save（原来 `Power save: on`），并在 `keepalive_tick` 里每 15 s 重新确认一遍；
+- 充电屏上打印 `SSH <地址>`，字体表里补了数字和小数点。5x5 字库里没有 `U`，所以"没起来"
+  写的是 `SSH STOPPED` 而不是 `SSH DOWN`；`tty_rows()` 用 `TIOCGWINSZ` 量了一下，实测 67 行，
+  加这一行 65 行，放不进去就砍前面的空行，不至于把电量条顶出屏幕。
+
+没做的两件事，都是刻意的：不改 `HandlePowerKey`（Game Mode 的待机/唤醒还靠它），也不在 unit
+里加 `Wants=sshd.service`（那等于绕过 opt-in，在没人要求过的设备上悄悄开一个 daemon）。
+
+顺带一条方法论：**单调时钟和墙钟的差值，是判断"这段时间到底睡没睡"最快的办法**，比翻
+`PM: suspend entry` 快 —— 后者只在能挂串口或者 journal 没丢的时候看得到。这次就是先看
+blame 数字不对劲，才回头找挂起事件的。

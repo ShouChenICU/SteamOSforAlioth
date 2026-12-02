@@ -7,8 +7,12 @@ could never stay off while charging.
 In charger mode this holds the boot before the login manager: screen dark,
 battery charging. Hold Power for a second to start SteamOS; unplug the
 charger and it turns off. Every boot logs the bootloader's arguments, which
-is where charger mode shows up (androidboot.mode=charger)."""
-import os, select, struct, subprocess, sys, time
+is where charger mode shows up (androidboot.mode=charger).
+
+It also stays reachable while it holds: sshd runs and Wi-Fi stays associated,
+so the phone answers ssh with the panel dark. See "Reachable while held" for
+what that takes and why."""
+import atexit, os, select, signal, struct, subprocess, sys, time
 from pathlib import Path
 
 SOURCES = ("/proc/cmdline", "/proc/bootconfig", "/sys/firmware/devicetree/base/chosen/bootargs")
@@ -122,6 +126,18 @@ TEXT = {
     "T": ("11111", "00100", "00100", "00100", "00100"),
     "W": ("10001", "10001", "10101", "11011", "10001"),
     " ": ("00000", "00000", "00000", "00000", "00000"),
+    # Digits and the dot, so the charge screen can also print where to ssh to.
+    "0": ("11111", "10001", "10001", "10001", "11111"),
+    "1": ("00100", "01100", "00100", "00100", "01110"),
+    "2": ("11111", "00001", "11110", "10000", "11111"),
+    "3": ("11111", "00001", "11110", "00001", "11111"),
+    "4": ("10001", "10001", "11111", "00001", "00001"),
+    "5": ("11111", "10000", "11110", "00001", "11111"),
+    "6": ("11111", "10000", "11110", "10001", "11111"),
+    "7": ("11111", "00001", "00010", "00100", "00100"),
+    "8": ("11111", "10001", "11110", "10001", "11111"),
+    "9": ("11111", "10001", "11110", "00001", "11111"),
+    ".": ("00000", "00000", "00000", "00000", "00110"),
 }
 
 
@@ -161,7 +177,33 @@ def battery_art(pct):
     return [top] * 6 + [mid] * 6 + [nub] * 6 + [mid] * 6 + [top] * 6
 
 
-def show_charge(pct):
+def tty_rows(default=67):
+    """Rows of the VTs we paint (measured 67x300 on alioth).
+
+    The charge screen has to fit or the console scrolls and the battery bar is
+    cut off at the top, which is why the optional ssh status line checks here
+    instead of just being appended.
+    """
+    import fcntl, termios
+    rows = []
+    for path in ("/dev/tty0", "/dev/tty1"):
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            _, _, r, _ = struct.unpack("HHHH", fcntl.ioctl(
+                fd, termios.TIOCGWINSZ, b"\0" * 8))
+            if r > 0:
+                rows.append(r)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    return min(rows) if rows else default
+
+
+def show_charge(pct, ssh=None):
     try:
         pct = int(pct)
     except (TypeError, ValueError):
@@ -175,9 +217,14 @@ def show_charge(pct):
     lines += [center(color + line + "\033[0m", 300)
               for line in big_text("CHARGING")]
     lines.append("")
+    if ssh:
+        lines += [center(color + line + "\033[0m", 300) for line in big_text(ssh)]
+        lines.append("")
     lines += [center(color + line + "\033[0m", 300)
               for line in big_text("HOLD POWER TO START STEAMOS")]
     lines.append("")
+    while len(lines) > tty_rows() and lines[0] == "":
+        lines.pop(0)
     text = "\033[2J\033[H\033[?25l" + "\n".join(lines) + "\n\033[?25h"
     for path in ("/dev/tty0", "/dev/tty1"):
         try:
@@ -289,6 +336,229 @@ def restore_clocks(saved):
                 pass
 
 
+# ---------------------------------------------------------------------------
+# Reachable while held
+#
+# Why this exists, measured on the phone (charger-mode boot, 90 %):
+# the hold ran from monotonic 10.05 s to 25.38 s, but the journal's wall clock
+# moved from 22:27:05 to 22:48:42 -- 1281 wall seconds inside ~15 monotonic
+# ones.  The gap is one s2idle suspend, entered 17 ms after the hold logged a
+# KEY_POWER press: the hold opens /dev/input non-exclusively, so the same
+# short press that shows the battery also reaches systemd-logind, whose
+# HandlePowerKey=suspend (logind.conf.d/99-alioth-suspend.conf) sleeps the
+# phone with its Wi-Fi.  Nothing on the network is reachable after that until
+# Power is pressed again, and ath11k here advertises no WoWLAN, so a magic
+# packet cannot wake it either.  A charge-mode session was therefore dark,
+# charging, and unreachable for 21 minutes.
+#
+# The phone is on the charger and the hold already clamps CPU and GPU to their
+# lowest clocks, so sleeping saves it nothing.  Instead the hold keeps the
+# network up and refuses to sleep:
+#   - a block-mode sleep inhibitor, held for the duration and released with it,
+#   - sshd started when the image installed it (see SSH_ENABLE_FILE for images
+#     that ship it disabled -- the opt-in in make-steamos-alioth.sh stays the
+#     rule, this script does not quietly turn on a daemon the build refused to),
+#   - NetworkManager coaxed to associate, with 802.11 power save off so the
+#     link answers on the first packet instead of on the next beacon.
+# ---------------------------------------------------------------------------
+
+SSH_UNIT = "sshd.service"
+SSH_ENABLE_FILE = "/etc/alioth/charge-ssh"
+INHIBIT_WHO = "alioth-charger-hold"
+
+
+def systemctl(action, unit, timeout=30):
+    """systemctl <action> <unit>, quietly. True when it succeeded."""
+    try:
+        r = subprocess.run(["systemctl", action, unit], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=timeout)
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def wifi_devices():
+    return sorted(d.name for d in Path("/sys/class/net").glob("*")
+                  if (d / "wireless").is_dir())
+
+
+def global_ipv4():
+    """[(ifname, address)] of every global-scope IPv4 the phone has."""
+    try:
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=5, text=True).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    addrs = []
+    for line in out.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[3].count(".") == 3:
+            addrs.append((fields[1], fields[3].split("/")[0]))
+    return addrs
+
+
+def wifi_power_save(saved=None):
+    """802.11 power save off, so the link answers on the first packet.
+
+    Called with no argument: turn it off and return what each interface said
+    before, for the caller to hand back.  Called with that dict: restore it.
+    """
+    if saved is not None:
+        for dev, wanted in saved.items():
+            subprocess.run(["iw", "dev", dev, "set", "power_save", wanted],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=5, check=False)
+        return saved
+    now = {}
+    for dev in wifi_devices():
+        try:
+            out = subprocess.run(["iw", "dev", dev, "get", "power_save"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 timeout=5, text=True).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        wanted = out.strip().rsplit(":", 1)[-1].strip() or "on"
+        now[dev] = wanted
+        if wanted != "off":
+            subprocess.run(["iw", "dev", dev, "set", "power_save", "off"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=5, check=False)
+    return now
+
+
+def ensure_sshd():
+    """Make sure sshd is running, but only where the image meant it to be.
+
+    One word back for the journal and the charge screen: absent (no unit),
+    disabled (installed, and neither enabled nor opted in by
+    SSH_ENABLE_FILE), running, started, failed.
+    """
+    dirs = ("/usr/lib/systemd/system", "/etc/systemd/system", "/run/systemd/system")
+    if not any((Path(d) / SSH_UNIT).exists() for d in dirs):
+        return "absent"
+    if not (systemctl("is-enabled", SSH_UNIT) or os.path.exists(SSH_ENABLE_FILE)):
+        return "disabled"
+    if systemctl("is-active", SSH_UNIT):
+        return "running"
+    return "started" if systemctl("start", SSH_UNIT) else "failed"
+
+
+def ensure_network(state):
+    """NetworkManager is what associates; make sure it ran, then ask once.
+
+    The ask is fire and forget and never overlaps itself: `nmcli device
+    connect` blocks until the activation finishes or fails, and this loop is
+    also reading the power key, so a stalled association must not stall the
+    charge screen -- and must not pile up one nmcli per tick either.
+    """
+    if not systemctl("is-active", "NetworkManager.service"):
+        systemctl("start", "NetworkManager.service")
+    if global_ipv4():
+        child, state["activate"] = state.get("activate"), None
+        if child is not None and child.poll() is None:
+            child.terminate()
+        return
+    if state.get("activate") is not None:
+        if state["activate"].poll() is None:
+            return
+        log("keepalive: Wi-Fi activation attempt finished without an address")
+    wlan = wifi_devices()
+    if wlan:
+        try:
+            state["activate"] = subprocess.Popen(
+                ["nmcli", "device", "connect", wlan[0]],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            state["activate"] = None
+
+
+def start_inhibitor():
+    """Refuse suspend/hibernate while the hold runs, or None if we could not."""
+    try:
+        return subprocess.Popen(
+            ["systemd-inhibit", "--who=" + INHIBIT_WHO,
+             "--why=charger hold: keep sshd and Wi-Fi reachable",
+             "--what=sleep", "--mode=block", "sleep", "infinity"],
+            preexec_fn=_pdeathsig, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+
+
+def _pdeathsig():
+    """PR_SET_PDEATHSIG so an abrupt exit here cannot orphan a sleep lock."""
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").prctl(1, signal.SIGTERM)
+    except Exception:
+        pass
+
+
+def keepalive_up():
+    """Everything needed to stay reachable, with the state to unwind it."""
+    state = {"sshd": ensure_sshd(), "psave": wifi_power_save(),
+             "inhibit": start_inhibitor(), "activate": None}
+    ensure_network(state)
+    log(f"keepalive: sshd {state['sshd']}, Wi-Fi "
+        f"{[d for d in wifi_devices()] or 'none'}, "
+        f"addresses {[a for _i, a in global_ipv4()] or 'none yet'}, "
+        f"sleep inhibitor {'held' if state['inhibit'] else 'NOT held'}")
+    atexit.register(keepalive_down, state)
+    return state
+
+
+def keepalive_tick(state):
+    """Re-assert every few seconds; a suspend request or a dropped association
+    can still land while the hold is up."""
+    if state["inhibit"] is None or state["inhibit"].poll() is not None:
+        state["inhibit"] = start_inhibitor()
+        if state["inhibit"] is not None:
+            log("keepalive: sleep inhibitor (re)acquired")
+    sshd = ensure_sshd()
+    if sshd != state["sshd"]:
+        log(f"keepalive: sshd {state['sshd']} -> {sshd}")
+        state["sshd"] = sshd
+    wifi_power_save()
+    ensure_network(state)
+
+
+def keepalive_down(state):
+    """Undo it. Idempotent, so atexit and release_hold can both call it."""
+    if not state:
+        return
+    for key in ("inhibit", "activate"):
+        child, state[key] = state.get(key), None
+        if child is not None:
+            try:
+                child.terminate()
+                child.wait(5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    psave, state["psave"] = state.get("psave"), None
+    if psave is not None:
+        wifi_power_save(psave)
+
+
+def ssh_address():
+    """The address to print, Wi-Fi first: the USB gadget's 172.16.42.1 is the
+    last thing a phone sitting on a charger wants to advertise."""
+    addrs = global_ipv4()
+    for name, addr in addrs:
+        if (Path("/sys/class/net") / name / "wireless").is_dir():
+            return addr
+    for name, addr in addrs:
+        if name not in ("lo",) and not name.startswith("usb"):
+            return addr
+    return addrs[0][1] if addrs else None
+
+
+def ssh_status(state):
+    """One line for the charge screen, in glyphs the 5x5 font actually has."""
+    if state["sshd"] in ("running", "started"):
+        return "SSH " + (ssh_address() or "NO IP")
+    return "SSH STOPPED"
+
+
 
 def display_manager_started():
     for unit in ("graphical-session.target", "steamos-manager.service", "display-manager.service"):
@@ -304,7 +574,8 @@ def display_manager_started():
     return False
 
 
-def release_hold(saved, orig_printk, clocks):
+def release_hold(saved, orig_printk, clocks, keep=None):
+    keepalive_down(keep)
     restore_clocks(clocks)
     say("")
     console_restore(orig_printk)
@@ -331,8 +602,9 @@ def main():
             (bl / "brightness").write_text(v)
         return 0
     clocks = low_clocks()
+    keep = keepalive_up()
     pressed_at, unplugged_at, shown_until = None, None, 0.0
-    next_dm_check, next_clock_check = 0.0, 0.0
+    next_dm_check, next_clock_check, next_keep_check = 0.0, 0.0, 0.0
     while True:
         r, _w, _x = select.select(keys, [], [], 1.0)
         for fd in r:
@@ -347,7 +619,7 @@ def main():
                     if value == 1:
                         pressed_at = time.monotonic()
                         # Short press: show the charge for a few seconds.
-                        show_charge(battery())
+                        show_charge(battery(), ssh_status(keep))
                         for bl, v in saved.items():
                             try:
                                 (bl / "brightness").write_text(str(max(1, int(v))))
@@ -360,15 +632,18 @@ def main():
         if now >= next_clock_check:
             next_clock_check = now + 5.0
             enforce_low_clocks(clocks)
+        if now >= next_keep_check:
+            next_keep_check = now + 15.0
+            keepalive_tick(keep)
         if now >= next_dm_check:
             next_dm_check = now + 2.0
             if display_manager_started():
                 log("SteamOS display manager started: releasing charger hold")
-                release_hold(saved, orig_printk, clocks)
+                release_hold(saved, orig_printk, clocks, keep)
                 return 0
         if pressed_at is not None and now - pressed_at >= 1.5:
             log("Power held: starting SteamOS")
-            release_hold(saved, orig_printk, clocks)
+            release_hold(saved, orig_printk, clocks, keep)
             return 0
         if shown_until and now > shown_until:
             backlights(0); shown_until = 0.0
@@ -378,7 +653,7 @@ def main():
             unplugged_at = now
         elif now - unplugged_at > 5:
             log("charger removed: turning off")
-            release_hold(saved, orig_printk, clocks)
+            release_hold(saved, orig_printk, clocks, keep)
             subprocess.run(["systemctl", "poweroff"])
             return 0
 
