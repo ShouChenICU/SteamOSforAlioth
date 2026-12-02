@@ -542,6 +542,19 @@ magic packet 也唤不醒，只能再按一次电源。也就是说熄屏充电�
   写的是 `SSH STOPPED` 而不是 `SSH DOWN`；`tty_rows()` 用 `TIOCGWINSZ` 量了一下，实测 67 行，
   加这一行 65 行，放不进去就砍前面的空行，不至于把电量条顶出屏幕。
 
+真机验证（`androidboot.mode=charger` 那次开机）：充电保持 unit 一直 `activating`，
+`display-manager.service` 是 `inactive`，没有 steam 进程，backlight 0，
+`scaling_max_freq` 300000 —— 也就是手机确实停在充电屏上；而同一台机器上 ssh 是连得进来的。
+unit 日志按顺序是 `keepalive: sshd started, ... sleep inhibitor held` 然后
+`sshd started -> running`。更硬的一条证据在**上一次**开机里，用户按了电源键：
+
+```
+[22.214777] tablet-charger-hold[1050]: power key value=1
+[22.216880] systemd-logind[832]: Refusing suspend operation, sleep is inhibited by UID 0/root, PID 1241/systemd-inhibit.
+```
+
+logind 明确拒绝了这次 `HandlePowerKey=suspend`，这正是之前把手机睡掉的同一次按键。
+
 没做的两件事，都是刻意的：不改 `HandlePowerKey`（Game Mode 的待机/唤醒还靠它），也不在 unit
 里加 `Wants=sshd.service`（那等于绕过 opt-in，在没人要求过的设备上悄悄开一个 daemon）。
 
