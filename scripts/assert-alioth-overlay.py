@@ -107,6 +107,32 @@ def load(path: str):
         return yaml.safe_load(fh)
 
 
+# 0. 叠加层里的行尾必须是 LF。这些文件原样落进手机的 rootfs，而 CRLF 的 shebang
+#    是静默失效的：内核把 "/usr/bin/env python3\r" 交给 env，env 去找一个叫
+#    "python3\r" 的程序，退出码 127，unit 失败，于是它本该拦住的事情默默不发生。
+#    充电保持就坏过一次：插充电器直接进了 Game Mode，journal 里只有 env 那行日志。
+#    仓库里的 blob 本来就是 LF，会坏的是 Windows 上 core.autocrlf=true 的工作副本，
+#    以及「从工作副本 scp 到真机」这个动作 —— 见 .gitattributes 和 AGENTS.md。
+TEXTY = (".sh", ".py", ".service", ".socket", ".swap", ".conf", ".rules",
+         ".toml", ".yaml", ".yml", ".json", ".patch", ".dts", ".dtsi")
+crlf_files = []
+for walk_root, _dirs, names in os.walk(OVL):
+    for name in names:
+        path = os.path.join(walk_root, name)
+        try:
+            with io.open(path, "rb") as fh:
+                head = fh.read(65536)
+        except OSError:
+            continue
+        if b"\r" not in head:
+            continue
+        if head.startswith(b"#!") or os.path.splitext(name)[1] in TEXTY:
+            crlf_files.append(os.path.relpath(path, OVL))
+check("叠加层行尾 LF", not crlf_files,
+      "脚本、unit、配置全部 LF" if not crlf_files else
+      "带 CR 的文件（上了真机 shebang 就是 127）: " + ", ".join(sorted(crlf_files)[:6]))
+
+
 # 1. 匹配条件必须逐字等于 DTB 的 model。
 try:
     dev = load(DEVICES)

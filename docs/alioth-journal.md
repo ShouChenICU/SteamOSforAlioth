@@ -548,3 +548,27 @@ magic packet 也唤不醒，只能再按一次电源。也就是说熄屏充电�
 顺带一条方法论：**单调时钟和墙钟的差值，是判断"这段时间到底睡没睡"最快的办法**，比翻
 `PM: suspend entry` 快 —— 后者只在能挂串口或者 journal 没丢的时候看得到。这次就是先看
 blame 数字不对劲，才回头找挂起事件的。
+
+### 顺带：我自己把这次改动弄坏过一次，值得记
+
+改完直接把 Windows 工作副本里的脚本 scp 到真机 `/usr/lib/steamos-arm/`，然后插充电器
+—— 手机直接进 Game Mode，充电保持整个没跑。journal 里只有一行线索：
+
+```
+tablet-charger-hold[1042]: /usr/bin/env: 'python3\r': No such file or directory
+steamos-arm-tablet-charger.service: Main process exited, code=exited, status=127
+```
+
+这台机器 `core.autocrlf=true`，所以工作副本里每个文本文件都是 CRLF；shebang 变成
+`python3\r`，`env` 找不到这个程序，127 退出，unit 失败，而 `Before=display-manager.service`
+的 unit 失败就等于**没人挡着** —— 症状是"充电模式没了"，原因是一行行尾。commit 本身是干净的
+（`git ls-files --eol` 显示所有 blob 都是 `i/lf`），坏的只是"从工作副本往外拷"这个动作。
+
+修：真机上 `sed -i 's/\r$//'`；仓库里加 `.gitattributes` 把 `alioth-overlay/**`、`scripts/**`
+和 `*.sh` / `*.service` 这些钉成 `eol=lf`，再加 `assert-alioth-overlay.py` 第 0 条扫整棵树。
+第 0 条在注入一个 CRLF shebang 的副本上会点名报错，在正常树上是 PASS。
+
+教训两条：一是**"改了没生效"和"改了但坏了"要分开查** —— 我先入为主觉得是我加的保活让
+unit 提前退出了，实际上第一件该看的是 `systemctl status` 的退出码；127 一眼就能看出是
+解释器没起来。二是**别从工作副本往设备上推文本文件**，要么 `git show HEAD:<path>`，要么
+先过一道 `sed -i 's/\r$//'`，推完用 `file <path>` 确认。

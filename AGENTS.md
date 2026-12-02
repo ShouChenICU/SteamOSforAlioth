@@ -70,6 +70,20 @@ fault registers before and after, and restores the system volume. It also fails
 loudly when it cannot read the registers, because "no fault bits" and "nothing
 was read" look identical otherwise.
 
+**Patch a running device from `git show`, not from a Windows working copy.**
+`/usr` and `/etc` are writable on the phone, so the fast fix is usually to scp
+a file onto it — and a CRLF shebang fails silently. The kernel hands
+`/usr/bin/env python3\r` to env, env looks for a program called `python3\r`
+and exits 127, the unit fails, and whatever it was supposed to prevent simply
+does not happen. The charger hold was broken exactly this way: plugging the
+charger in booted straight into Game Mode, and the only trace in the journal
+was `/usr/bin/env: 'python3\r': No such file or directory`. The commit was
+clean; the Windows working copy (with `core.autocrlf=true`) was not.
+`.gitattributes` keeps the overlay trees LF and `scripts/assert-alioth-overlay.py`
+asserts it, but that only protects a checkout made after the rule — so on a
+device, confirm with `file <path>` or `head -1 <path> | cat -A`, and repair
+with `sed -i 's/\r$//' <path>`.
+
 **Never commit firmware extracted from a phone.** `a650_zap.mbn` and
 `adsp.mbn` are Xiaomi-signed and not redistributable. Build artifacts go in
 `work/`, which is git-ignored.
