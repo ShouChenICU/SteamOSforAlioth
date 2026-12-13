@@ -364,6 +364,13 @@ def restore_clocks(saved):
 
 SSH_UNIT = "sshd.service"
 SSH_ENABLE_FILE = "/etc/alioth/charge-ssh"
+
+# The clock clamp exists for battery health during long dark charges, where
+# the load is ~zero anyway. When something real runs under the hold (a build,
+# an inference test) the clamp costs hours. Opt out per device with an empty
+# marker file, the same pattern as charge-ssh: with the marker present the
+# hold leaves every ceiling alone and schedutil does the resting.
+NO_CLAMP_FILE = "/etc/alioth/charge-hold-no-clamp"
 INHIBIT_WHO = "alioth-charger-hold"
 
 
@@ -601,7 +608,11 @@ def main():
         for bl, v in saved.items():
             (bl / "brightness").write_text(v)
         return 0
-    clocks = low_clocks()
+    if Path(NO_CLAMP_FILE).exists():
+        clocks = []
+        log("clock clamp: disabled by " + NO_CLAMP_FILE)
+    else:
+        clocks = low_clocks()
     keep = keepalive_up()
     pressed_at, unplugged_at, shown_until = None, None, 0.0
     next_dm_check, next_clock_check, next_keep_check = 0.0, 0.0, 0.0
