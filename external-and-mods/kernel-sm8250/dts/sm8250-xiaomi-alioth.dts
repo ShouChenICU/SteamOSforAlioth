@@ -1605,3 +1605,36 @@
 	vdda-pll-supply = <&vreg_l9a_1p2>;
 	status = "okay";
 };
+
+/*
+ * Hardware video decode: the SM8250 Venus video core ("gen1"), driven by the
+ * mainline qcom_iris V4L2 stateful decoder (this node's compatible is
+ * qcom,sm8250-venus, which qcom_iris claims -- see its of_match and the
+ * sm8250-venus backwards-compat path in iris_probe.c).
+ *
+ * sm8250.dtsi ships this node status = "disabled" and nothing here referenced
+ * it, so the phone had no /dev/video* and every app decoded on the CPU. The
+ * module is =m and in modules.dep, so enabling the node lets udev autoload
+ * qcom_iris (also listed in modules-load.d/alioth.conf as a belt-and-braces).
+ * Its clock/power provider videocc carries no status in sm8250.dtsi, so it is
+ * already okay, and video_mem is a reserved region -- nothing else to enable.
+ *
+ * firmware-name is set explicitly because the driver's built-in default does
+ * not match where this port installs the firmware. iris_platform_vpu2.c gives
+ * sm8250_data the gen1 descriptor iris_vpu20_p4_gen1_desc, whose fwname is
+ * "qcom/vpu/vpu20_p4.mbn"; but soc.env's BUILTIN_FW downloads that same image
+ * (linux-firmware's qcom/vpu/vpu20_p4.mbn) and installs it to
+ * qcom/vpu-1.0/venus.mbn -- the ROCKNIX/venus naming. Left to its default,
+ * request_firmware() would look for qcom/vpu/vpu20_p4.mbn, find nothing, and
+ * the probe would fail with "firmware download failed". Pointing it at the
+ * installed path is the targeted fix.
+ *
+ * Decode also needs the userspace half: patches 0029-0031 below (the gen1 iris
+ * streaming fixes, ported from Zaviya's kernel-sm8250-74) and the v4l2-vaapi
+ * msm_drv_video.so that exposes the decoder as VA-API to Flatpak apps. See
+ * docs/superpowers/plans/2026-12-15-alioth-video-decode.md.
+ */
+&venus {
+	status = "okay";
+	firmware-name = "qcom/vpu-1.0/venus.mbn";
+};
