@@ -366,16 +366,33 @@ the documented patch-a-running-device path):**
 13. ~~Moonlight catalog spec~~ — done (`db46ba5`).
 
 ### Phase E — validation
-14. Inside the Moonlight sandbox (or host with the same env):
-    `LIBVA_DRIVER_NAME=msm LIBVA_DRIVERS_PATH=… vainfo` should list
-    `VAProfileH264*` / `VAEntrypointVideoDec`.
-15. Decode test: `ffmpeg -vaapi_device /dev/dri/renderD128 -init_hw_device
-    vaapi=msm -hwaccel vaapi -hwaccel_output_format vaapi -i in.h264 -vf
-    'format=nv12|vaapi,hwupload' -f null -` (or `mpv --hwdec=vaapi`).
-16. Streaming test with the host forced to **H.264**: watch for low CPU during
-    decode, no green frame (0018), no OOM/reset over a long session (0017), and
-    no frozen start / HEVC 3-s fallback (0019). Then exercise the fixes:
-    rapid start/stop, resolution change, seek.
+
+**Progress 2026-12-18:**
+- ~~14. vainfo~~ — no vainfo in the sandbox, but the Moonlight flatpak ships
+  `/usr/bin/ffmpeg` **with vaapi** — the decode test below subsumes it. The
+  override env is confirmed live in the sandbox
+  (`LIBVA_DRIVER_NAME=msm`, `LIBVA_DRIVERS_PATH=~/.var/app/<ref>/.steamos-arm-va`),
+  `/dev/dri/renderD128` and `/dev/video0` are visible in the sandbox.
+- **15. Decode test — PASSED** (in the Moonlight sandbox, generated clip:
+  `ffmpeg -f lavfi -i testsrc=duration=3:size=640x360:rate=30 -c:v libx264
+  /tmp/test.h264`, then the plan's command):
+  `ffmpeg -vaapi_device /dev/dri/renderD128 -init_hw_device vaapi=msm
+  -hwaccel vaapi -hwaccel_output_format vaapi -i /tmp/test.h264 -f null -`
+  → `frame=90 time=00:00:03.00 speed=68.1x`, rc=0. 90/90 frames through
+  libva → msm_drv_video.so → /dev/video0 → iris firmware; `-hwaccel vaapi`
+  fails hard if the driver does not load, so rc=0 is the proof.
+- Audio detour (found while testing): flatpak apps had no audio — the
+  2026-10-24 wireplumber name collision via the flatpak door; fixed in
+  `77-alioth-access.conf` (flatpak/flatpak-manager → nospatial), see
+  docs/alioth.md §「Flatpak 应用没声音」and commit f1fb1c6.
+
+Remaining:
+
+16. Streaming test with the host forced to **H.264**: watch for low CPU
+    during decode, no green frame (0018), no OOM/reset over a long session
+    (0017), and no frozen start / HEVC 3-s fallback (0019). Then exercise
+    the fixes: rapid start/stop, resolution change, seek. (Audio fix is in;
+    the stream should now carry sound.)
 17. Only after H.264 is solid, decide whether to extend the driver for HEVC
     (`hevc.c` + `VAProfileHEVC*`) — the kernel gen1 path already decodes it.
 

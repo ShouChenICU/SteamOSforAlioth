@@ -2270,6 +2270,40 @@ Valve 已经为「没有空间音频」准备了一个管理器：`steamos-defau
 事故那次用户闻到糊味是真的。但后来几轮「还是没声音」现在知道是这个权限问题，
 和硬件无关。所以「听筒已经损坏」这个结论此前拿到的证据比我以为的少。
 
+## Flatpak 应用没声音：同一场撞名的第二扇门（2026-12-18）
+
+Moonlight（flatpak）画面正常、声音没有；宿主的 paplay 却正常。沙箱里
+`paplay` 报 `Stream error: Timeout`，wireplumber 日志：
+
+```
+Found config 'steamos-default' PM for client 'paplay'
+Updating permissions on client 65: any=rwxm-
+```
+
+pipewire 日志（`pw-metadata -n settings 0 log.level 4` 打开后）：
+
+```
+link-factory: can't link ports 70 and 41: Operation not permitted
+```
+
+和 2026-10-24 的事故一模一样的错误链，但走的是另一扇门：Valve 的
+`find-flatpak-access.lua` 把 pipewire `access="flatpak"` 的客户端按
+`media.category` 改成 `"flatpak"` / `"flatpak-manager"`，10-access.conf 把
+前者送进 `steamos-restricted`（`default_permissions="rx"`，本来就没有 link
+权限，sink 也还在剥夺列表里），后者送进 `steamos-default`（照旧剝
+`alsa_output.platform-sound.HiFi__Speaker__sink`，逐字撞名）。上面的
+77-alioth-access.conf 只盖了 `access="default"` 这一扇门；Frame 上 flatpak
+应用被故意送进空间音频的 filter chain，这台机器上没有 filter chain，它们
+无处可连。修法：77 把 `flatpak` / `flatpak-manager` 也指向
+`steamos-default-nospatial`。修完沙箱 `paplay` rc=0，宿主不受影响。
+
+`assert-alioth-overlay.py` 加了一条：77 必须把 default/flatpak/flatpak-manager
+三个入口都指向 nospatial，缺一个就失败。
+
+另案：沙箱里原生 PipeWire 客户端（pw-play/pw-cli）连不上是**正常的** ——
+flatpak 只递 pulse socket（`/run/flatpak/pulse/native`），不递
+`/run/user/<uid>/pipewire-0`；Moonlight/SDL 走 pulse，不受影响。
+
 ## GPU 占用率仍然为 0：MangoHud 把路径写死成了 dri/0（2026-10-24）
 
 0028 把 `perf_now` 加进了 msm 的 debugfs，真机也读得出数（4 / 5），但叠加面板
