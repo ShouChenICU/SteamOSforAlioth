@@ -2304,6 +2304,38 @@ link-factory: can't link ports 70 and 41: Operation not permitted
 flatpak 只递 pulse socket（`/run/flatpak/pulse/native`），不递
 `/run/user/<uid>/pipewire-0`；Moonlight/SDL 走 pulse，不受影响。
 
+## Desktop 模式切过去又弹回 Gaming 模式：Valve 旧 plasma.desktop（2026-12-18）
+
+现象：Steam 里切 Desktop Mode，画面一闪又回到 gaming mode。
+
+sddm 日志把链路记得很清楚：选中 `plasma.desktop` → 命令是
+`start-gamescope-session plasma-session.target` → `plasma-session.target`
+`Requires=gamescope-session.service` → gamescope 脚本里没有任何 plasma
+分支（grep 无一处）→ 跑起来的还是 gamescope 合成器。Plasma 从头
+到尾没被碰过。也就是说 Valve 旧 `plasma.desktop` 在这台机器上
+**永远**到不了 Plasma，不是偶发崩溃。
+
+根因是部署缺口，不是新坏的文件：这台机器的 rootfs（9/25 的镜像）
+早于 10/28 的 desktop 修复（54c9f08，`plasma.desktop ->
+sm8550-startplasma`）；`apply-alioth-desktop.sh` 从没在这台机器上跑过
+（plasma.desktop 还是镜像原件、没有 sm8550-* 文件、10/28 的
+steamos-arm-stock 备份是 de-VR 那次留下的，不含 plasma.desktop）。
+54c9f08 自己的文档就写了「运行中的手机要等下次重建或手动部署」，
+两样都没发生。和视频解码那批改动无关：当天动的文件（内核/固件/
+vaapi/wireplumber/hub/flatpak）没一个碰会话文件，plasma.desktop 是
+9/25 的、start-gamescope-session 是 10/28 的，都早于当天。
+
+修法（2026-12-18 已做）：把 steamos-overlay + apply-alioth-desktop.sh
+推到 /tmp/desktop，`sudo bash .../apply-alioth-desktop.sh /` 直接部署到
+活 rootfs（脚本幂等，原件进 steamos-arm-stock）。验证：game→desktop
+起来的是 `sm8550-startplasma → startplasma-wayland → kwin_wayland`，
+`plasma-plasmashell.service` active；desktop→game 回 gamescope 正常。
+镜像构建的 4a1 步本来就调这个脚本，所以之后的新镜像自带修复。
+
+另：新版 steamos-session-select 对 Lenovo Legion（elden/baldur）走
+「重启进会话」而不是热切（那两块屏交接会卡显示控制器）；alioth 不是
+Lenovo，走正常热切路径。
+
 ## GPU 占用率仍然为 0：MangoHud 把路径写死成了 dri/0（2026-10-24）
 
 0028 把 `perf_now` 加进了 msm 的 debugfs，真机也读得出数（4 / 5），但叠加面板
