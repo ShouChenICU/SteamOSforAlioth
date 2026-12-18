@@ -329,22 +329,41 @@ or JPEG — even though gen1 iris in the kernel can decode HEVC/VP9. Consequence
    `usr/lib/dri/msm_drv_video.so`.
 
 ### Phase D — device bring-up (the consumer)
-10. Hub on device: the next `--install` build ships `hub.py` + `catalog.json`
-    (phase 4f installs them; `steamos-overlay` is a cherry-pick source, not
-    installed wholesale — see the phase B+C correction above). What remains
-    on the phone: the flatpak repair below, and the rest of the hub
-    (`loadout.py` etc.) only if a phase D step needs more than
-    `video-accel-sync`.
-11. Fix flatpak: the **system repo `/var/lib/flatpak/repo` is missing**, which
-    makes every `flatpak` call error. Recreate/repair it (or standardise on
-    `--user`), then `flatpak remote-add --if-not-exists flathub
-    https://flathub.org/repo/flathub.flatpakrepo`.
-12. `flatpak install -y flathub com.moonlight_stream.Moonlight`.
-13. Give Moonlight a real spec in `catalog.json` (today `"video_accel": {}`).
-    Start from Greenlight's working entry: set `"gbm_nv12": true` so the NV12
-    shim is copied and `LD_LIBRARY_PATH` is set. Confirm
-    `flatpak_video_accel` copies both `.so`s and exports
-    `LIBVA_DRIVER_NAME=msm`.
+
+**Progress 2026-12-18 (on the live phone, no reflash — /usr is writable,
+the documented patch-a-running-device path):**
+- Hub: `hub.py` + `catalog.json` (with the Moonlight spec) pushed to
+  `/usr/lib/steamos-arm/hub/`; `msm_drv_video.so` + `libgbm.so.1` (the
+  cross-built, review-verified artifacts) to `/usr/lib/steamos-arm/va/`
+  and `/usr/lib/dri/`; `steamos-arm-video-accel.service` installed +
+  enabled. The next `--install` build ships the same set via 4f.
+- Flatpak (step 11): the **system repo is still missing**, but user mode
+  works — standardized on `--user` (the plan's own alternative). System
+  repo repair remains an open question for a production image.
+- Moonlight (step 12): `flatpak --user install flathub
+  com.moonlight_stream.Moonlight` — done; smoke-launched (Qt/SDL init
+  clean; the DRM page-flip warnings are ssh-session artifacts).
+- Catalog spec (step 13): Moonlight `video_accel: {"gbm_nv12": true}`
+  committed (`db46ba5`). `video-accel-sync` verified on device: copies
+  both `.so`s + the `libgbm-mesa.so.1` symlink into
+  `~/.var/app/com.moonlight_stream.Moonlight/.steamos-arm-va/`; the
+  sandbox sees that path, and `/dev/video0`/`video1` are visible inside
+  the sandbox (this phone's flatpak config exposes devices broadly).
+- **Launch-path gap (found while testing):** the hub injects the VA env
+  only for apps it launches itself (`run()`); Steam/game mode does not
+  launch through the hub. A persistent `flatpak override --user`
+  (`LIBVA_DRIVER_NAME=msm` + `LIBVA_DRIVERS_PATH` + `LD_LIBRARY_PATH`)
+  is set on the phone so Moonlight gets the driver however it starts.
+  Production follow-up: add Moonlight to `VIDEO_ACCEL_EXTRA` in hub.py
+  (the "not started by the hub" path, which sets exactly this override)
+  — untested, deliberately not done in this pass; the manual override
+  lives in userdata and survives reboots, but a `--install` reflash
+  (userdata rewrite) wipes it.
+
+10. ~~Hub on device~~ — done above; production via 4f.
+11. ~~Fix flatpak~~ — user mode works; system repo repair still open.
+12. ~~`flatpak install Moonlight`~~ — done (user).
+13. ~~Moonlight catalog spec~~ — done (`db46ba5`).
 
 ### Phase E — validation
 14. Inside the Moonlight sandbox (or host with the same env):
