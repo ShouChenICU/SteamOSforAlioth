@@ -587,7 +587,9 @@
      "ref": "com.moonlight_stream.Moonlight"
     }
    ],
-   "video_accel": {}
+   "video_accel": {
+    "gbm_nv12": true
+   }
   },
   {
    "id": "chiaki",
