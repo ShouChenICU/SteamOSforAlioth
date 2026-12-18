@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# 从 alioth 自己的 Android 分区里取出两份**机内签名**的固件：
+# 从 alioth 自己的 Android 分区里取出三份**机内签名**的固件：
 #
 #   qcom/sm8250/a650_zap.mbn   Adreno 650 的 zap shader
 #   qcom/sm8250/adsp.mbn       ADSP（音频）
+#   qcom/vpu-1.0/venus.mbn     Venus 视频核心（硬件视频解码，qcom_iris）
 #
 # 为什么必须是机内这两份，而不能用 linux-firmware 的同名文件：
 # 这些镜像走 Qualcomm 的 PAS 加载路径，由 TrustZone 验签。alioth 的 TZ 拒收
@@ -12,9 +13,14 @@
 #            -> gamescope "failed to find physical device" -> sddm 死循环
 #            -> 用户看到的是一块**黑屏**
 #   adsp 失败 -> q6afe 不上线 -> PipeWire 只有 Dummy Output，一点声音没有
-# 两份文件和 linux-firmware 的同名文件连大小都一样（zap 两边都是 13964
-# 字节），只有签名不同，所以光看文件名、看大小、看「文件在不在」都发现不了。
-# scripts/assert-alioth-firmware.sh 的第 2、3 条就是专门钉这件事的。
+#   venus 失败 -> qcom_iris "firmware download failed" -> core init failed
+#            -> /dev/video* 不可用 -> 所有视频应用退回 CPU 解码
+# 三份文件和 linux-firmware 的对应文件（venus 在 lfw 里叫
+# qcom/vpu/vpu20_p4.mbn，装进去时改名 qcom/vpu-1.0/venus.mbn，见 soc.env
+# 的 BUILTIN_FW）大小都相近，只有签名不同，所以光看文件名、看大小、看
+# 「文件在不在」都发现不了。2026-12-18 真机实测：通用的 vpu20_p4.mbn 就是
+# 这个 -22，squash 出来的机内 venus.mbn 探针干净。
+# scripts/assert-alioth-firmware.sh 的断言就是专门钉这件事的。
 #
 # **不可再分发**：这是小米签的固件，不要提交进 git，不要上传。和
 # scripts/extract-nx669j-firmware.sh 一样 —— bring your own。
@@ -22,7 +28,9 @@
 # 用法:
 #   scripts/extract-alioth-firmware.sh <modem-dir> <vendor-dir> [OUT]
 #
-#   <modem-dir>   modem_a 的内容，里面要有 image/adsp.mdt 和 image/adsp.bNN
+#   <modem-dir>   modem_a 的内容，里面要有 image/adsp.mdt 和 image/adsp.bNN，
+#                 以及根目录的 venus.mdt + venus.bNN（注意 venus 不在 image/
+#                 里，在分区根目录）
 #   <vendor-dir>  super 里 vendor_a 的内容，要有 firmware/a650_zap.mdt + .bNN
 #   OUT           默认 ${STEAMOS_WORK:-<repo>/work}/alioth-firmware
 #
@@ -55,6 +63,8 @@ die() { log "ERROR: $*"; exit 1; }
 [[ -n "$M" && -n "$V" ]] || die "用法: $0 <modem-dir> <vendor-dir> [OUT]"
 [[ -f "$M/image/adsp.mdt" ]] \
   || die "$M 里没有 image/adsp.mdt —— 这是 modem_a 的内容吗？"
+[[ -f "$M/venus.mdt" ]] \
+  || die "$M 里没有 venus.mdt —— 这是 modem_a 的内容吗？（venus.mdt 在分区根目录，不在 image/ 里）"
 [[ -f "$V/firmware/a650_zap.mdt" ]] \
   || die "$V 里没有 firmware/a650_zap.mdt —— 这是 super 里 vendor_a 的内容吗？"
 
@@ -110,6 +120,13 @@ squash "$M/image/adsp.mdt" "$q/adsp.mbn"
 
 log "a650_zap <- $V/firmware/a650_zap.mdt"
 squash "$V/firmware/a650_zap.mdt" "$q/a650_zap.mbn"
+
+# venus 的 .mdt 和 .bNN 都在 modem_a 根目录（image/ 里只有 adsp 那些）；
+# squash 按段序号找 .bNN，同目录即可。目标路径和 DT 的 firmware-name
+# （qcom/vpu-1.0/venus.mbn）以及 soc.env 的 BUILTIN_FW 改名一致。
+mkdir -p "$OUT/qcom/vpu-1.0"
+log "venus <- $M/venus.mdt"
+squash "$M/venus.mdt" "$OUT/qcom/vpu-1.0/venus.mbn"
 
 # vendor 分区里常常**也**放着一份已经 squash 好的 a650_zap.elf。它存在的时候
 # 就是一个免费的交叉校验：我们算出来的应该和它逐字节相同。不相同说明 squash

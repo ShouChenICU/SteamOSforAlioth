@@ -73,9 +73,9 @@ if [[ "$MODE" == --install && "${ALIOTH_FW_GENERIC_OK:-}" != 1 ]]; then
     || die "--install requires ALIOTH_FW_DIR -- without device-signed firmware
      the installed system is a black screen with no sound. First run
      scripts/extract-alioth-firmware.sh (see its header) to pull this phone's
-     own a650_zap.mbn and adsp.mbn, then rerun with
+     own a650_zap.mbn, adsp.mbn and venus.mbn, then rerun with
      ALIOTH_FW_DIR=<output-dir>. To deliberately build a test image with no
-     GPU and no sound: ALIOTH_FW_GENERIC_OK=1"
+     GPU, no sound and no hardware video decode: ALIOTH_FW_GENERIC_OK=1"
   [[ -d "${ALIOTH_FW_DIR}" ]] \
     || die "ALIOTH_FW_DIR=${ALIOTH_FW_DIR} is not a directory"
 fi
@@ -336,12 +336,16 @@ sudo cp -a "$KOUT/config-$KREL" "$KOUT/dtbs" "$R/opt/steamos-alioth/$KREL/"
 #
 #     alioth's TrustZone rejects every generically signed PAS image in
 #     linux-firmware (qcom_scm_pas_init_image -> -EINVAL; the kernel only says
-#     "error -22 initializing firmware"). The two files even have the same
-#     size as linux-firmware's; only the signature differs, so "is the file
-#     present?" checks cannot detect this. Without them:
+#     "error -22 initializing firmware"). The files even have sizes close to
+#     linux-firmware's; only the signature differs, so "is the file present?"
+#     checks cannot detect this. Without them:
 #       a650_zap -> GPU hw init failed -110 -> gamescope finds no physical
 #                device -> sddm loops -> a black screen
 #       adsp     -> q6afe never comes up -> PipeWire has only Dummy Output
+#       venus    -> qcom_iris "firmware download failed" -> core init failed
+#                -> no usable /dev/video* -> every video app decodes on CPU
+#     (venus measured on-device 2026-12-18: the generic vpu20_p4.mbn gets
+#     exactly this -22; the squashed stock venus.mdt probes clean.)
 #
 #     The firmware is Xiaomi-signed and not redistributable, so it is not in
 #     the repository: scripts/extract-alioth-firmware.sh pulls it from the
@@ -376,12 +380,15 @@ else
     mkdir -p "$OUT"
     rm -f "$OUT/DEVICE-FIRMWARE"
     cat >"$OUT/GENERIC-FIRMWARE" <<'FWEOF'
-This kit was built without ALIOTH_FW_DIR. a650_zap.mbn and adsp.mbn are
-linux-firmware's generically signed versions. alioth's TrustZone rejects them:
+This kit was built without ALIOTH_FW_DIR. a650_zap.mbn, adsp.mbn and
+venus.mbn are linux-firmware's generically signed versions. alioth's
+TrustZone rejects them:
 
   a650_zap -> GPU hw init failed -110 -> gamescope finds no physical device
            -> sddm loops -> a black screen
   adsp     -> q6afe never comes up -> PipeWire has only Dummy Output, no sound
+  venus    -> qcom_iris "firmware download failed" -> core init failed
+           -> no usable /dev/video* -> every video app decodes on the CPU
 
 flash-alioth.sh --install refuses to run when it sees this file. To flash it
 anyway (knowing it is a black screen with no sound), also set
@@ -591,6 +598,35 @@ if [[ -n "${ALIOTH_SSH_PUBKEY:-}" ]]; then
 else
   echo "!! no ALIOTH_SSH_PUBKEY -- the image gets no ssh key and no sshd."
   echo "!! For a developer entry point set ALIOTH_SSH_PUBKEY=<your .pub> and rerun; see scripts/alioth-ssh.sh."
+fi
+
+# 4f. Hardware video decode (VA-API). The SM8250's Venus block exposes a V4L2
+#     stateful decoder (qcom_iris, enabled in phase A); msm_drv_video.so
+#     presents it to libva apps and libgbm.so.1 adds the NV12 GBM allocations
+#     Mesa cannot make on Adreno. Built in a bookworm container (glibc 2.36
+#     floor, so the same .so loads on the host and inside Flatpak runtimes),
+#     then dropped into the rootfs next to the hub that steamos-overlay
+#     already installed; install-v4l2-vaapi.sh also enables
+#     steamos-arm-video-accel.service, whose video-accel-sync copies both .so's
+#     into every Flatpak that asks for them. Plan and evidence:
+#     docs/superpowers/plans/2026-12-15-alioth-video-decode.md.
+#
+#     Best-effort by design: a build host without a container runtime, or
+#     without qemu binfmt for the arm64 container (x86_64 hosts: see the
+#     one-liner build.sh prints), still produces a working image -- video
+#     apps just keep decoding on the CPU, and install-v4l2-vaapi.sh says so
+#     out loud. scripts/assert-alioth-rootfs.sh is where a missing build gets
+#     caught, not here.
+VABUILD="${STEAMOS_WORK:-${PORT_ROOT}/work}/v4l2-vaapi-build"
+echo "==> building v4l2-vaapi (hardware video decode)"
+if OUT="$VABUILD" "${PORT_ROOT}/scripts/build-v4l2-vaapi.sh"; then
+  sudo env VAAPI_BUILD="$VABUILD" \
+    "${PORT_ROOT}/scripts/install-v4l2-vaapi.sh" "$R"
+else
+  echo "!! v4l2-vaapi build failed -- video apps keep decoding on the CPU."
+  echo "!! assert-alioth-rootfs.sh will fail until this is built; on an"
+  echo "!! x86_64 host the arm64 container needs the qemu binfmt one-liner"
+  echo "!! printed by external-and-mods/v4l2-vaapi/build.sh."
 fi
 
 # 5. First-boot sentinel. alioth-firstboot does nothing without it, and the

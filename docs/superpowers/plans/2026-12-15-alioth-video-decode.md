@@ -1,8 +1,10 @@
 # Plan: hardware video decode on alioth (SM8250 / Adreno 650)
 
-Status: proposal — 2026-12-15. Verified against the live phone
-(192.168.1.134, kernel `7.2.8-sm8250-steamos`) and against upstream
-`hashtagbasit/Zaviya` (the project this fork descends from).
+Status: in progress — phases A/B/C implemented on `videodecoding`
+(2026-12-15 / 2026-12-18); **phase A device gate PASSED 2026-12-18**
+(decoder live, firmware fix required); phases D/E pending. Verified against
+the live phone (192.168.1.134, kernel `7.2.8-sm8250-steamos`) and against
+upstream `hashtagbasit/Zaviya` (the project this fork descends from).
 
 ## TL;DR
 
@@ -59,6 +61,136 @@ is still pending.
   ROCKNIX patch touched these iris files the context could shift — none were
   found, and the clean apply against stock 7.2.8 is strong evidence it's fine.
 
+## Phase B + C — implemented on branch `videodecoding` (2026-12-18)
+
+**Done, verified at source and cross-build level; the container path still
+needs the host one-liner below on x86_64 build machines:**
+- Vendored `external-and-mods/v4l2-vaapi/` from Zaviya `main`
+  (`93cdeab`): `build.sh`, `src/{common.h,driver.c,dec.c,h264.c}`,
+  `gbm-nv12/{gbm_nv12.c,build.sh}` — **sources byte-identical to upstream**
+  (diff-verified), only `build.sh` carries deltas.
+- Vendored `scripts/build-v4l2-vaapi.sh` + `scripts/install-v4l2-vaapi.sh`,
+  byte-identical. The install script's "WARN: no build" guard and its
+  `steamos-arm-video-accel.service` enablement work against this fork's
+  `steamos-overlay` as-is (the unit and the hub are already in the overlay
+  tree; `apply-alioth-overlay.sh` installs them, the vaapi script adds the
+  `.so`s and the enable link).
+- `external-and-mods/v4l2-vaapi/build.sh` is the one adapted file, both
+  deltas forced by this port's build host and documented in its header:
+  1. podman-first runtime (the rule `build-alioth-kernel.sh` uses) instead
+     of hardcoded docker;
+  2. `--platform linux/arm64` on non-aarch64 hosts — Zaviya's script builds
+     for the host arch, which on x86_64 silently emits x86_64 `.so` files
+     the phone cannot load. arm64 containers need qemu binfmt registered
+     once per host; the script now fails up front with the exact one-liner
+     instead of an "exec format error" from podman:
+     `sudo podman run --rm --privileged docker.io/multiarch/qemu-user-static --reset -p yes`.
+- **Cross-build verification (no sudo needed on the build host):** compiled
+  both targets with Debian bookworm's own `gcc-aarch64-linux-gnu` (12.2.0 —
+  the same compiler generation the arm64 container path uses) against a
+  bookworm arm64 sysroot (glibc 2.36-9+deb12u14, libva 2.17.0-1) inside a
+  bookworm amd64 container. Results:
+  - `msm_drv_video.so`: ELF aarch64, NEEDED `libc.so.6` only, exports
+    `__vaDriverInit_1_17` (the libva 1.17+ driver entry point), highest
+    glibc symbol reference **GLIBC_2.17**.
+  - `libgbm.so.1`: ELF aarch64, NEEDED `libc.so.6` + `libgbm-mesa.so.1`
+    (the patchelf step verified), highest glibc reference **GLIBC_2.34**.
+  Both ceilings sit below the phone's glibc 2.39 (measured on-device
+  2026-12-18) and bookworm's 2.36, so the same binaries load on the host
+  and inside Flatpak runtimes — the property the bookworm baseline exists
+  for. Lesson recorded: a first attempt with the host's Ubuntu cross-gcc-15
+  produced a `__isoc23_strtol@GLIBC_2.38` reference (gnu23 default plus
+  host headers leaking past `--sysroot`) — toolchain noise, not source;
+  the bookworm gcc-12 build does not have it. Verify with the bookworm
+  toolchain, not the host's.
+- `make-steamos-alioth.sh` step 4f (after the rootfs is assembled, before
+  the ext4 image): build best-effort — a failed build prints a loud warning
+  and the image still ships, video apps decoding on the CPU — then
+  `install-v4l2-vaapi.sh "$R"` on success.
+- `scripts/assert-alioth-rootfs.sh` check 7: both `msm_drv_video.so`
+  copies exist and are aarch64, the NV12 shim exists and carries
+  `libgbm-mesa.so.1` in its dynamic string table, and
+  `steamos-arm-video-accel.service` is enabled under
+  `default.target.wants`. Tested red (current `work/rootfs-alioth`: 4
+  FAIL with the fix in the message) and green (fake rootfs installed by
+  the real `install-v4l2-vaapi.sh`: 4 PASS).
+
+**Pending:**
+- Register qemu binfmt on the build host (the one-liner above, needs sudo),
+  then run the container path once to confirm it emits the same two `.so`s
+  (the cross-build already proves the sources and the baseline; the
+  container path is the reproducible one for other hosts).
+- ~~The Phase A gate is still pending~~ — **passed 2026-12-18**, see below.
+  Phases D/E (hub on device, flatpak repair, Moonlight) unchanged.
+
+## Phase A device gate — PASSED on device (2026-12-18)
+
+Rebuilt kernel + DTB + modules from the phase A tree (fresh extract, all
+three iris patches applied, port DTS compiled), `make-steamos-alioth.sh
+--kernel-only`, structural assertion green, pushed via
+`scripts/alioth-selfflash-boot.sh` over ssh (boot_b + modules, device-side
+readback verified), rebooted. Static DTB gate green (`status=okay`,
+`firmware-name=qcom/vpu-1.0/venus.mbn`, full `assert-alioth-dtb.py` pass
+including the qcom-iris.ko compatible check).
+
+**The gate did not pass on the first boot, and the cause was a third PAS
+blob the firmware policy had missed.** dmesg: `qcom-iris …: error -22
+initializing firmware qcom/vpu-1.0/venus.mbn` → `firmware download failed`
+→ `core init failed` (retried). Same -EINVAL class `extract-alioth-firmware.sh`
+documents for a650_zap/adsp: the rootfs shipped linux-firmware's generically
+signed `qcom/vpu/vpu20_p4.mbn` (renamed by soc.env's BUILTIN_FW), and
+alioth's TrustZone rejects it. The V4L2 device still registered
+(`/dev/video0/1`), which is why this could hide behind "the decoder is
+there": the device existed but could never decode.
+
+**The fix: the device's own Venus firmware, squashed to single-file MDT.**
+
+- The stock alioth Venus firmware lives on modem_a as split files
+  (`venus.mdt` + `venus.b00..b19`, top level of the partition — not under
+  `image/` like adsp). Total 943 KB vs the generic blob's 1.98 MB —
+  genuinely different builds.
+- On-device A/B: with the stock `.mdt` content under the requested name,
+  `pas_init_image` **succeeded** (the -22 disappeared; TZ validates the
+  full phdr table — dropping phdr[19] to test brought the -22 back, so the
+  structure is not negotiable). With the generic file restored, -22 returned.
+  No firmware-cache involvement (proved by that same restore test).
+- **Open anomaly (sidestepped, not explained):** the mainline loader's
+  split-segment path (`mdt_load_split_segment` → `request_firmware_into_buf`
+  for `venus.bNN`) loaded b02–b10 fine but returned **-ELOOP (-40) for
+  `venus.b19` on all four candidate paths — including paths where the file
+  does not exist** — and the ELOOP followed the *requested name*, not the
+  file: `venus.b19` as a hardlink to the perfectly-openable `venus.b02`
+  still ELOOPed, while the same inode opens fine as `venus.b02`. Fresh
+  inodes, ext4 (no overlay), no LSM, userspace read fine, init-namespace
+  read fine. No kprobes/tracers available in this kernel to see where the
+  -40 is minted. Worth an upstream look one day; **not** worth blocking on,
+  because the single-file format avoids split-segment requests entirely.
+- **Production fix:** `scripts/extract-alioth-firmware.sh` now squashes
+  `$M/venus.mdt` → `$OUT/qcom/vpu-1.0/venus.mbn` with the existing
+  `squash()` (the same pil-squasher-equivalent already used for adsp/zap).
+  The kit's venus.mbn is byte-identical to the hand-assembly verified on
+  device (md5 78f7926eb5bad3bb311e882302f50f40). soc.env's generic mapping
+  stays (same pattern as zap/adsp: kit rsync overwrites it; the
+  GENERIC-FIRMWARE marker + assertions guard the no-kit case).
+- Assertions extended: `assert-alioth-firmware.sh` (venus present + ELF +
+  not-generic vs `$LF/qcom/vpu/vpu20_p4.mbn` + "only these three"),
+  `assert-alioth-kit.sh` 7/7b (venus in WANT_FW; 7b compares against the
+  pre-rename lfw path — the naive same-path compare would false-pass).
+  Kit rebuilt; all firmware assertions green.
+
+**Gate evidence after the fix (on device, 2026-12-18):**
+- dmesg: no iris/venus errors since the fixed firmware load — clean probe.
+- `v4l2-ctl --list-devices`: `Iris Decoder (plat:aa00000.video-codec:dec)`
+  on /dev/video0, `Iris Encoder` on /dev/video1.
+- /dev/video0: Video Memory-to-Memory Multiplanar; output formats
+  H264/HEVC/VP9 (dyn-resolution), capture NV12 (+ P010/Q08C/Q10C).
+- The phone still runs the manually-staged firmware from this session;
+  the next `--install` build + reflash ships the kit's copy (byte-identical).
+
+Remaining for a production phone: the qemu binfmt one-liner (vaapi
+container build), a full `make-steamos-alioth.sh --install` with
+`ALIOTH_FW_DIR=work/alioth-fw`, reflash, then phases D/E.
+
 ## Verified on-device state (2026-12-15)
 
 | Thing | State | Consequence |
@@ -79,11 +211,11 @@ is still pending.
 |---|---|---|---|
 | Hub `video_accel` wiring (`hub.py`, `catalog.json`) | ✅ | ✅ (present) | ❌ not installed |
 | `steamos-arm-video-accel.service` | ✅ | ✅ (present) | ❌ not installed |
-| `v4l2-vaapi` source (builds `msm_drv_video.so` + `libgbm.so.1`) | ✅ `external-and-mods/v4l2-vaapi/` | ❌ absent | ❌ |
-| `scripts/build-v4l2-vaapi.sh`, `scripts/install-v4l2-vaapi.sh` | ✅ | ❌ absent | ❌ |
-| gen1 iris streaming patches | ✅ `kernel-sm8250-74/patches/0017-0019` | ❌ absent | ❌ |
-| `&venus { status = "okay"; }` in board DTS | (base dtsi ships it `disabled`) | ❌ not enabled | ❌ disabled |
-| build calls the VA build/install | ✅ | ❌ (`make-steamos-alioth.sh` never mentions vaapi) | — |
+| `v4l2-vaapi` source (builds `msm_drv_video.so` + `libgbm.so.1`) | ✅ `external-and-mods/v4l2-vaapi/` | ✅ vendored 2026-12-18 (`build.sh` adapted: podman-first, arm64 platform) | ❌ |
+| `scripts/build-v4l2-vaapi.sh`, `scripts/install-v4l2-vaapi.sh` | ✅ | ✅ vendored 2026-12-18, byte-identical | ❌ |
+| gen1 iris streaming patches | ✅ `kernel-sm8250-74/patches/0017-0019` | ✅ as `0029-0031`, byte-identical (phase A) | ❌ not flashed |
+| `&venus { status = "okay"; }` in board DTS | (base dtsi ships it `disabled`) | ✅ enabled + `firmware-name` (phase A) | ❌ disabled |
+| build calls the VA build/install | ✅ | ✅ `make-steamos-alioth.sh` 4f (2026-12-18) | — |
 
 So the fork is missing rows 3–7. Rows 1–2 exist in the repo but were never
 installed on the phone.

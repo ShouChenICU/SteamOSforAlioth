@@ -29,6 +29,7 @@ WANT_FW=(
   "qcom/a650_sqe.fw"
   "qcom/a650_gmu.bin"
   "qcom/sm8250/a650_zap.mbn"
+  "qcom/vpu-1.0/venus.mbn"
   "ath11k/QCA6390/hw2.0/amss.bin"
   "ath11k/QCA6390/hw2.0/m3.bin"
   "ath11k/QCA6390/hw2.0/board-2.bin"
@@ -358,10 +359,10 @@ done
   && pass "固件齐全" "${#WANT_FW[@]} 个全部在镜像里" \
   || fail "固件齐全" "缺少: ${missing_fw[*]}"
 
-# 7b. 镜像里的 a650_zap.mbn / adsp.mbn 必须是机内签名那两份，不能是
-#     linux-firmware 的通用签名版 —— 上面第 7 条只看「文件在不在」，而这两份
-#     文件和 linux-firmware 的同名文件连大小都一样（zap 两边都 13964 字节），
-#     只有签名不同。alioth 的 TZ 拒收通用签名版，后果是黑屏加没声音。
+# 7b. 镜像里的 a650_zap.mbn / adsp.mbn / venus.mbn 必须是机内签名那几份，
+#     不能是 linux-firmware 的通用签名版 —— 上面第 7 条只看「文件在不在」，
+#     而这几份文件和 linux-firmware 的对应文件大小都相近，只有签名不同。
+#     alioth 的 TZ 拒收通用签名版，后果是黑屏、没声音、没有硬件视频解码。
 LF="$(ls -d "${WORKDIR}/kernel-sm8250/cache/linux-firmware-"* 2>/dev/null | tail -1)"
 if [[ -z "$LF" ]]; then
   fail "固件是机内签名版" "找不到 linux-firmware 检出来比"
@@ -376,8 +377,18 @@ else
       generic+=("$f")
     fi
   done
+  # venus 在 lfw 里叫 qcom/vpu/vpu20_p4.mbn，装进镜像时改名
+  # qcom/vpu-1.0/venus.mbn（soc.env 的 BUILTIN_FW）—— 同路径比较会
+  # 拿一个不存在的文件比，必须显式指到改名前的那份。
+  vimg="$MNT/usr/lib/firmware/qcom/vpu-1.0/venus.mbn"
+  [[ -e "$vimg" ]] || vimg="$MNT/lib/firmware/qcom/vpu-1.0/venus.mbn"
+  if [[ ! -s "$vimg" ]]; then
+    generic+=("qcom/vpu-1.0/venus.mbn(缺)")
+  elif [[ -f "$LF/qcom/vpu/vpu20_p4.mbn" ]] && cmp -s "$vimg" "$LF/qcom/vpu/vpu20_p4.mbn"; then
+    generic+=("qcom/vpu-1.0/venus.mbn")
+  fi
   [[ ${#generic[@]} -eq 0 ]] \
-    && pass "固件是机内签名版" "a650_zap.mbn 与 adsp.mbn 都和 $(basename "$LF") 的不同" \
+    && pass "固件是机内签名版" "a650_zap.mbn、adsp.mbn、venus.mbn 都和 $(basename "$LF") 的不同" \
     || fail "固件是机内签名版" "还是通用签名版或缺失: ${generic[*]} —— 设 ALIOTH_FW_DIR 重跑 --install"
 fi
 

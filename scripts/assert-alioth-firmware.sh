@@ -23,9 +23,9 @@ fails=0
 pass() { printf 'PASS  %s — %s\n' "$1" "$2"; }
 fail() { printf 'FAIL  %s — %s\n' "$1" "$2"; fails=$((fails + 1)); }
 
-# 1. 两份镜像都在，而且是 ELF。squash 出来的东西必须还是个 ELF ——
+# 1. 三份镜像都在，而且是 ELF。squash 出来的东西必须还是个 ELF ——
 #    phdr 表是从 .mdt 原样抄回去的，抄错偏移就不是 ELF 了。
-for f in qcom/sm8250/a650_zap.mbn qcom/sm8250/adsp.mbn; do
+for f in qcom/sm8250/a650_zap.mbn qcom/sm8250/adsp.mbn qcom/vpu-1.0/venus.mbn; do
   p="$FW/$f"
   if [[ ! -s "$p" ]]; then
     fail "$f 存在" "没有 $p"
@@ -64,16 +64,31 @@ else
   fail "adsp 不是通用签名版" "找不到 linux-firmware 的 qcom/sm8250/adsp.mbn 来比"
 fi
 
+# 3b. venus 同理，但注意它在 linux-firmware 里叫 qcom/vpu/vpu20_p4.mbn，
+#     装进 rootfs 时改名 qcom/vpu-1.0/venus.mbn（soc.env 的 BUILTIN_FW），
+#     比较的是改名前的那份。没有它（或者是通用签名版）qcom_iris 探针
+#     "firmware download failed" -> core init failed -> /dev/video* 不可用，
+#     所有视频应用退回 CPU 解码。2026-12-18 真机实测过这个 -22。
+if [[ ! -s "$FW/qcom/vpu-1.0/venus.mbn" ]]; then
+  fail "venus 不是通用签名版" "没有 $FW/qcom/vpu-1.0/venus.mbn，无从比较"
+elif [[ -z "$LF" || ! -f "$LF/qcom/vpu/vpu20_p4.mbn" ]]; then
+  fail "venus 不是通用签名版" "找不到 linux-firmware 的 qcom/vpu/vpu20_p4.mbn 来比"
+elif cmp -s "$FW/qcom/vpu-1.0/venus.mbn" "$LF/qcom/vpu/vpu20_p4.mbn"; then
+  fail "venus 不是通用签名版" "和 $(basename "$LF") 的那份逐字节相同 —— TZ 会拒收"
+else
+  pass "venus 不是通用签名版" "和 $(basename "$LF") 的那份不同"
+fi
+
 # 4. 不许混进来别的东西。这棵树会被原样盖到 /usr/lib/firmware 上，
 #    多出来的文件会无声地覆盖 linux-firmware 的同名文件。
 if [[ ! -d "$FW" ]]; then
-  fail "树里只有这两份" "$FW 不是目录"
+  fail "树里只有这三份" "$FW 不是目录"
   extra=SKIP
 else
-extra="$(cd "$FW" && find . -type f ! -name a650_zap.mbn ! -name adsp.mbn | sed 's|^\./||')"
+extra="$(cd "$FW" && find . -type f ! -name a650_zap.mbn ! -name adsp.mbn ! -name venus.mbn | sed 's|^\./||')"
 [[ -z "$extra" ]] \
-  && pass "树里只有这两份" "没有多余文件" \
-  || fail "树里只有这两份" "多出: $(tr '\n' ' ' <<<"$extra")"
+  && pass "树里只有这三份" "没有多余文件" \
+  || fail "树里只有这三份" "多出: $(tr '\n' ' ' <<<"$extra")"
 fi
 
 echo
