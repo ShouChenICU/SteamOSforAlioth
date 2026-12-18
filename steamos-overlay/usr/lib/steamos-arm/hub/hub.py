@@ -945,7 +945,17 @@ def flatpak_video_accel(ref: str, spec: dict) -> list[str]:
 
 # Flatpaks not started by the hub that should still decode on the video core.
 # They get a persistent per-app override instead of launch options.
-VIDEO_ACCEL_EXTRA = {"org.mozilla.firefox": {}}
+# Moonlight: Steam/game mode starts it with a plain `flatpak run`, not through
+# the hub's run(), so the catalog entry's launch options never reach the app;
+# the persistent override is what hands it the decoder. video-accel-sync
+# re-applies it at every login and skips apps that are not installed, so it
+# also survives anything that clears the overrides dir. (The link permission
+# for sandboxed clients is a separate fix -- 77-alioth-access.conf; without
+# it the override points at a driver the sandbox may not be allowed to use.)
+VIDEO_ACCEL_EXTRA = {
+    "org.mozilla.firefox": {},
+    "com.moonlight_stream.Moonlight": {"gbm_nv12": True},
+}
 
 
 FIREFOX_PREFS_MARK = "// steamos-arm: hardware video decoding"

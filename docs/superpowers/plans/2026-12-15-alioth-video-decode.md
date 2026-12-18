@@ -351,14 +351,14 @@ the documented patch-a-running-device path):**
   the sandbox (this phone's flatpak config exposes devices broadly).
 - **Launch-path gap (found while testing):** the hub injects the VA env
   only for apps it launches itself (`run()`); Steam/game mode does not
-  launch through the hub. A persistent `flatpak override --user`
-  (`LIBVA_DRIVER_NAME=msm` + `LIBVA_DRIVERS_PATH` + `LD_LIBRARY_PATH`)
-  is set on the phone so Moonlight gets the driver however it starts.
-  Production follow-up: add Moonlight to `VIDEO_ACCEL_EXTRA` in hub.py
-  (the "not started by the hub" path, which sets exactly this override)
-  — untested, deliberately not done in this pass; the manual override
-  lives in userdata and survives reboots, but a `--install` reflash
-  (userdata rewrite) wipes it.
+  launch through the hub. **Closed 2026-12-18:** Moonlight is now in
+  `VIDEO_ACCEL_EXTRA` in hub.py — `video-accel-sync` re-applies the
+  persistent override at every login (verified: reset the override, ran
+  the sync, it came back with all three env vars). The userdata side
+  (Moonlight install + override + Steam shortcut) is now one idempotent
+  script: `scripts/alioth-phaseD-bringup.sh` (tested on device: every
+  step skips when already done, rc=0, no steam.service bounce when the
+  shortcut exists).
 
 10. ~~Hub on device~~ — done above; production via 4f.
 11. ~~Fix flatpak~~ — user mode works; system repo repair still open.
