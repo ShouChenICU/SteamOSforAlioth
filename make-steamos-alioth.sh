@@ -605,8 +605,7 @@ fi
 #     presents it to libva apps and libgbm.so.1 adds the NV12 GBM allocations
 #     Mesa cannot make on Adreno. Built in a bookworm container (glibc 2.36
 #     floor, so the same .so loads on the host and inside Flatpak runtimes),
-#     then dropped into the rootfs next to the hub that steamos-overlay
-#     already installed; install-v4l2-vaapi.sh also enables
+#     then dropped into the rootfs. install-v4l2-vaapi.sh also enables
 #     steamos-arm-video-accel.service, whose video-accel-sync copies both .so's
 #     into every Flatpak that asks for them. Plan and evidence:
 #     docs/superpowers/plans/2026-12-15-alioth-video-decode.md.
@@ -620,6 +619,23 @@ fi
 VABUILD="${STEAMOS_WORK:-${PORT_ROOT}/work}/v4l2-vaapi-build"
 echo "==> building v4l2-vaapi (hardware video decode)"
 if OUT="$VABUILD" "${PORT_ROOT}/scripts/build-v4l2-vaapi.sh"; then
+  # The unit install-v4l2-vaapi.sh enables runs
+  #   python3 /usr/lib/steamos-arm/hub/hub.py video-accel-sync
+  # and nothing else in this build installs a hub: steamos-overlay is a
+  # cherry-pick source (apply-alioth-overlay.sh installs alioth-overlay
+  # only), and the assembled rootfs had no hub at all (measured 2026-12-18,
+  # review finding). Install the two files video-accel-sync needs -- hub.py
+  # (stdlib-only; it does not import loadout.py) and its catalog.json -- or
+  # the enabled unit fails at every login with "can't open file" and the
+  # Flatpak sync silently never runs, the exact charger-hold failure class.
+  # video_accel_sync() no-ops cleanly while the flatpak system repo is still
+  # missing (phase D step 11), so the unit is safe to enable now. The rest
+  # of the hub (loadout.py, the install/update commands) stays phase D.
+  HUB="${PORT_ROOT}/steamos-overlay/usr/lib/steamos-arm/hub"
+  for f in hub.py catalog.json; do
+    [[ -f "$HUB/$f" ]] || die "missing $HUB/$f -- steamos-overlay incomplete?"
+    sudo install -D -m0644 "$HUB/$f" "$R/usr/lib/steamos-arm/hub/$f"
+  done
   sudo env VAAPI_BUILD="$VABUILD" \
     "${PORT_ROOT}/scripts/install-v4l2-vaapi.sh" "$R"
 else

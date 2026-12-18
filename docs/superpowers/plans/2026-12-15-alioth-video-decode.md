@@ -70,11 +70,21 @@ needs the host one-liner below on x86_64 build machines:**
   `gbm-nv12/{gbm_nv12.c,build.sh}` — **sources byte-identical to upstream**
   (diff-verified), only `build.sh` carries deltas.
 - Vendored `scripts/build-v4l2-vaapi.sh` + `scripts/install-v4l2-vaapi.sh`,
-  byte-identical. The install script's "WARN: no build" guard and its
-  `steamos-arm-video-accel.service` enablement work against this fork's
-  `steamos-overlay` as-is (the unit and the hub are already in the overlay
-  tree; `apply-alioth-overlay.sh` installs them, the vaapi script adds the
-  `.so`s and the enable link).
+  byte-identical. The install script's "WARN: no build" guard works as-is.
+  **Correction (2026-12-18, review finding):** this plan earlier claimed
+  `apply-alioth-overlay.sh` installs the hub from `steamos-overlay` — it
+  does not: it installs `alioth-overlay` only, `steamos-overlay` is a
+  cherry-pick source, and nothing in the build installed a hub (measured on
+  the assembled rootfs: no `usr/lib/steamos-arm/hub/`). The enabled unit
+  would therefore have failed at every login ("can't open file …/hub.py")
+  and the Flatpak sync would silently never run. `make-steamos-alioth.sh`
+  4f now installs the two files `video-accel-sync` needs — `hub.py`
+  (stdlib-only; it does not import `loadout.py`) and `catalog.json` — with
+  upstream modes before the unit is enabled. `video_accel_sync()` no-ops
+  cleanly while the flatpak system repo is still missing (phase D step 11),
+  so enabling the unit now is safe. The rest of the hub (`loadout.py`, the
+  install/update commands) stays phase D. `assert-alioth-rootfs.sh` check 7
+  now pins the ExecStart target too, so this failure class is caught.
 - `external-and-mods/v4l2-vaapi/build.sh` is the one adapted file, both
   deltas forced by this port's build host and documented in its header:
   1. podman-first runtime (the rule `build-alioth-kernel.sh` uses) instead
@@ -319,9 +329,12 @@ or JPEG — even though gen1 iris in the kernel can decode HEVC/VP9. Consequence
    `usr/lib/dri/msm_drv_video.so`.
 
 ### Phase D — device bring-up (the consumer)
-10. Install the hub overlay so `/usr/lib/steamos-arm/hub/` exists on the phone
-    (`scripts/apply-alioth-overlay.sh` / the `steamos-overlay` tree). It is
-    currently absent on the device.
+10. Hub on device: the next `--install` build ships `hub.py` + `catalog.json`
+    (phase 4f installs them; `steamos-overlay` is a cherry-pick source, not
+    installed wholesale — see the phase B+C correction above). What remains
+    on the phone: the flatpak repair below, and the rest of the hub
+    (`loadout.py` etc.) only if a phase D step needs more than
+    `video-accel-sync`.
 11. Fix flatpak: the **system repo `/var/lib/flatpak/repo` is missing**, which
     makes every `flatpak` call error. Recreate/repair it (or standardise on
     `--user`), then `flatpak remote-add --if-not-exists flathub
