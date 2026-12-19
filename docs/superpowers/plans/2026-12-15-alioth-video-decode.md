@@ -395,6 +395,89 @@ Remaining:
     the stream should now carry sound.)
 17. Only after H.264 is solid, decide whether to extend the driver for HEVC
     (`hevc.c` + `VAProfileHEVC*`) — the kernel gen1 path already decodes it.
+    (Done 2026-12-19 — see §HEVC below: the VA-API extension is blocked on the
+    SPS-resident ref-pic set; HEVC ships via `HEVC_DECODER_HINT=hevc_v4l2m2m`.)
+
+## HEVC — the V4L2 route (2026-12-19): PASSED, via `HEVC_DECODER_HINT`
+
+Step 17 ran, and the answer was not the one the plan assumed.
+
+**The VA-API route (tried first — blocked).** `hevc.c` (working tree,
+uncommitted) synthesises a full VPS/SPS/PPS from
+`VAPictureParameterBufferHEVC` and submits HEVC through the same gen1 path.
+The NVENC host stream exercises a field the VA-API struct does not carry:
+NVENC keeps its short-term reference picture set in the SPS
+(`short_term_ref_pic_set_sps_flag=1`), and `VAPictureParameterBufferHEVC`
+has only the *count* (`num_short_term_ref_pic_sets`) and a skip hint
+(`st_rps_bits`) — never the set's *contents* (the POC deltas). Of 485 pictures
+in the captured stream, 475 referenced the SPS-resident pool. The driver's
+`EndPicture` guard (skip a picture whose RPS contents are unknown, rather than
+feed the stateful firmware garbage) therefore skipped every picture → surfaces
+stayed uninitialised → green picture. The guard did its job: no firmware wedge,
+H.264 intact. Evidence: `~/.var/app/com.moonlight_stream.Moonlight/data/
+msm-va.log` (970 `hevc pic` lines, 485 guard lines) and the 8.3 MB
+`hevc-synth.hevc` dump. Dead ends chased: `video-sdk-samples` has no NVENC
+bitstream-construction source (encoder wrapper only, zero sample clips), there
+is no local NVIDIA GPU to produce a reference SPS, and the openwall Iris patch
+link 404s. Unblocking the VA-API route means reconstructing the RPS from POC
+deltas (one fresh instrumented capture with POC logging) and verifying the
+result offline against a software decoder before it ever touches the firmware.
+
+**The route that shipped: V4L2 (`hevc_v4l2m2m`).** Kettle Linux's RP5 (SM8250
+— the same silicon as alioth) never uses VA-API for video: Firefox via rpi-ffmpeg's
+`*_v4l2m2m`, Remote Play via Valve's `streaming_client` V4L2 decoder, and
+Moonlight via moonlight-qt 6.2.0 (the same version as the flatpak) built against
+rpi-ffmpeg with libva disabled. Their firmware is linux-firmware's
+`qcom/vpu/vpu20_p4.mbn` — the same image the alioth kit installs as
+`qcom/vpu-1.0/venus.mbn` (the port DTS's `firmware-name` override points the
+unchanged driver at it). Their iris patches 1370/1434/1435 are gen2-only;
+gen1 errors only on DATACORRUPT/DROP_FRAME, so none apply here. Kettle's own
+docs verify no video decode on the RP5 at all — the platform claim is
+architectural, and alioth is the testbed that proves it.
+
+On-device proof that the gen1 firmware decodes HEVC (sandbox ffmpeg, one
+invocation): `hevc_v4l2m2m` decoded 90 + 300 frames of 720p through
+`/dev/video0` (`iris_driver`, NV12 capture), ~830 fps warm, and frame 150's
+signalstats are **identical to the software decoder's** (YAVG 126.062 /
+UAVG 126.649 / VAVG 125.477) — a real picture, not a green frame.
+
+Moonlight-qt 6.2.0's `FFmpegVideoDecoder::initialize()` tries the decoder named
+by `HEVC_DECODER_HINT` **before** any hardware selection
+(`app/streaming/video/ffmpeg.cpp`), and the sandbox FFmpeg (7.1) has
+`hevc_v4l2m2m`. The renderers' extra options (`pixel_format`, `drm_prime`,
+`omx_pix_fmt`) are tolerated: FFmpeg 7.1's `av_opt_set_dict2` moves unknown
+keys into the returned dict instead of failing, and the renderers accept NV12
+system-memory frames (DRM-PRIME is only needed for zero-copy — that is what
+Kettle's rpi fork adds). So the whole fix is one environment variable, added
+to `VIDEO_ACCEL_EXTRA` in hub.py (re-applied at every login by
+`video-accel-sync`; asserted in `assert-alioth-overlay.py`):
+
+    "com.moonlight_stream.Moonlight": {"gbm_nv12": True,
+        "env": {"HEVC_DECODER_HINT": "hevc_v4l2m2m"}}
+
+H.264 deliberately stays on VA-API (no `H264_DECODER_HINT`).
+
+**Live verification (2026-12-19).** NVENC HEVC 8-bit stream: normal picture.
+Log forensics confirm the decoder: `msm-va.log` was written during the session
+(init blocks only), the `hevc pic` count is unchanged at 970, and
+`hevc-synth.hevc` is unchanged — had the hint failed, normal selection would
+have tried VA-API HEVC next, which with `MSM_VA_DEBUG=1` would have logged
+every picture. No new lines + a normal picture leaves `hevc_v4l2m2m` as the
+only path consistent with all of it.
+
+**Shipping decision: the image keeps the H.264-only driver.** Committing
+`hevc.c` would make the driver advertise HEVC and (with the guard) paint green
+for any client that uses VA-API HEVC without the hint. Without the driver's
+HEVC profile, a lost hint degrades to software decode (works, on the CPU);
+with it, a lost hint degrades to a green screen. The uncommitted `hevc.c`
+stays in the working tree until the RPS reconstruction is solved and verified
+offline.
+
+**Also learned the hard way (this host):** running the whole assertion loop
+here OOMs the 3.8 GB / no-swap VM — `assert-alioth-kit.sh` shells out to
+`make-steamos-alioth.sh --kernel-only` twice, and `timeout` killing a script
+does not kill its podman/gcc children, so the pressure outlives the tool call
+and takes the desktop (VSCode) with it. Run targeted assertions on this box.
 
 ## Risks / open questions
 - **Biggest risk:** do Zaviya's gen1 patches apply to the fork's 7.2.8 iris?

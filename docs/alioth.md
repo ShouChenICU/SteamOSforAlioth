@@ -2814,3 +2814,51 @@ Steam 界面一模一样，右侧恢复可点（真机确认）。
 这害得一轮测试白做：改完直接重启 Steam，启动项其实还是旧的，用户反馈"还是点不
 到"被当成了假设被证伪 —— 那个结论是错的。现在的做法是停服务→改→起服务→回读
 确认。
+
+## HEVC 硬件解码：走 V4L2 提示，不走 VA-API（2026-12-19）
+
+Moonlight 的 HEVC 流现在走内核的 V4L2 解码器（`hevc_v4l2m2m` → `/dev/video0`
+→ iris 固件），不走 VA-API 驱动。修法是一个环境变量：hub.py 的
+`VIDEO_ACCEL_EXTRA` 给 Moonlight 加了 `HEVC_DECODER_HINT=hevc_v4l2m2m`，每次
+登录由 `video-accel-sync` 重新应用；`assert-alioth-overlay.py` 断言它在
+（红绿都验过：删掉这行断言就红）。
+
+为什么不走 VA-API：NVENC 把短期参考图像集放在 SPS 里
+（`short_term_ref_pic_set_sps_flag=1`），而 `VAPictureParameterBufferHEVC`
+只有集合的**数量**（`num_short_term_ref_pic_sets`）和跳过提示
+（`st_rps_bits`），**没有内容**（POC 差值）。抓的那条流 485 帧里 475 帧引用
+SPS 里的集合；驱动的守卫（内容未知就不提交，免得喂状态化固件垃圾）于是跳过
+每一帧 —— 画面全绿。守卫起了作用：固件没卡死，H.264 完好。证据在
+`~/.var/app/com.moonlight_stream.Moonlight/data/msm-va.log`（970 行
+`hevc pic`、485 行守卫）和 8.3 MB 的 `hevc-synth.hevc`。VA-API 这条路要通，
+得从 POC 差值重建参考集、先对软件解码器离线验证再碰固件 —— 代码（`hevc.c`）
+还在工作区，没提交。
+
+为什么 V4L2 这条路通：Kettle Linux 的 RP5（SM8250，和 alioth 同一颗 SoC）
+整条视频链都不走 VA-API —— Firefox 用 rpi-ffmpeg 的 `*_v4l2m2m`，Remote Play
+用 Valve `streaming_client` 的 V4L2 解码器，Moonlight 用对着 rpi-ffmpeg 编译、
+关掉 libva 的 moonlight-qt 6.2.0（和 Moonlight flatpak 同版本）。他们的固件
+是 linux-firmware 的 `qcom/vpu/vpu20_p4.mbn` —— 和 alioth 套件里
+`qcom/vpu-1.0/venus.mbn` 是同一个镜像（port DTS 的 `firmware-name` 指过去）。
+实测：沙箱 ffmpeg 用 `hevc_v4l2m2m` 解了 90+300 帧 720p（`/dev/video0`，
+`iris_driver`，NV12），热态 ~830 fps，第 150 帧的 signalstats 和软件解码器
+**逐位一致**（YAVG 126.062 / UAVG 126.649 / VAVG 125.477）—— 是真画面，不是
+绿帧。Moonlight-qt 6.2.0 的 `initialize()` 会先按 `HEVC_DECODER_HINT` 点名找
+解码器，所以一个变量就把 HEVC 引到了 V4L2 上。H.264 故意不动（没有
+`H264_DECODER_HINT`），继续走 VA-API。
+
+实测确认（2026-12-19）：NVENC HEVC 8-bit 流，画面正常。日志法证：会话期间
+`msm-va.log` 有写入（只有初始化块），`hevc pic` 计数停在 970，
+`hevc-synth.hevc` 没变 —— 如果 hint 失败，正常选择下一步就会试 VA-API HEVC，
+`MSM_VA_DEBUG=1` 下每帧都会留痕。没有新行 + 画面正常，唯一自洽的路径就是
+`hevc_v4l2m2m`。
+
+镜像里**故意保留 H.264-only 驱动**：提交 `hevc.c` 会让驱动广告 HEVC，而守卫
+之下凡是没带 hint 走 VA-API HEVC 的客户端都会看到绿屏；不广告 HEVC，hint 丢了
+最多退到软解（能用）。`hevc.c` 等参考集重建解决并离线验证后再提交。
+
+细节在 `docs/superpowers/plans/2026-12-15-alioth-video-decode.md` 的
+「HEVC — the V4L2 route」一节。另：别在这台 3.8 GB 无 swap 的 VM 上跑全套
+断言循环 —— `assert-alioth-kit.sh` 会两次调 `make-steamos-alioth.sh
+--kernel-only`（真内核构建），把 VM 压到 OOM，桌面跟着一起走；`timeout` 杀脚本
+杀不掉它的 podman/gcc 子进程，压力还会在工具调用结束后继续。跑目标断言就好。
