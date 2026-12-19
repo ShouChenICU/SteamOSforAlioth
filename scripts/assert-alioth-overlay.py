@@ -45,8 +45,6 @@ WIFI_RECOVER = os.path.join(
     OVL, "etc/systemd/system/alioth-wifi-recover.service")
 WIFI_RECOVER_WANTS = os.path.join(
     OVL, "etc/systemd/system/multi-user.target.wants/alioth-wifi-recover.service")
-WIFI_RESET_SCRIPT = os.path.join(
-    OVL, "usr/lib/steamos-arm/alioth-wifi-reset")
 CHARGER_SCRIPT = os.path.join(
     OVL, "usr/lib/steamos-arm/tablet-charger-hold")
 CHARGER_SERVICE = os.path.join(
@@ -540,32 +538,19 @@ else:
           "HandlePowerKey=suspend" in logind_src,
           "99-alioth-suspend.conf 覆盖 Frame 的 HandlePowerKey=ignore")
 
-# 11b. 开机复位 QCA6390 Wi-Fi 芯片 + 重启 NM/iwd。
-# 2026-12-18：NFS Most Wanted 硬冻后第一次热重启，Wi-Fi 是坏的 —— iwd 刷了 33 条
-# "error parsing HT capabilities"（健康开机 0~6 条），芯片吐畸形扫描数据，只有
-# 断电再开才清得掉。芯片不支持 FLR（reset_method 只有 bus），软件里最深的复位就是
-# 驱动 unbind/bind（重新 probe + 重下固件）。service 现在跑 alioth-wifi-reset，由它
-# 复位芯片再重启 NM/iwd。
-#
-# 这条断言原来查的是 unit 里的内联 "systemctl start NetworkManager/iwd" —— 那段逻辑
-# 已经搬进脚本，所以是**跟着行为故意改的**（不是绕过）：旧的内联写法确实没了，新的
-# 契约是「unit 指向脚本 + 脚本做 unbind/bind + 重启 NM/iwd + enable 链接在」。
+# 11b. Warm reboot: steamos-manager can leave NetworkManager/iwd inactive.
 try:
     wifi_src = io.open(WIFI_RECOVER, encoding="utf-8").read()
     wifi_link = os.path.islink(WIFI_RECOVER_WANTS) and         os.readlink(WIFI_RECOVER_WANTS) == "../alioth-wifi-recover.service"
-    reset_src = io.open(WIFI_RESET_SCRIPT, encoding="utf-8").read()
-    check("开机复位 QCA6390 并重启 NM/iwd",
+    check("热重启后 Wi-Fi 恢复",
           "After=steamos-manager.service" in wifi_src
-          and "ExecStart=/usr/lib/steamos-arm/alioth-wifi-reset" in wifi_src
-          and os.access(WIFI_RESET_SCRIPT, os.X_OK)
-          and "SYS/unbind" in reset_src and "SYS/bind" in reset_src
-          and "systemctl restart NetworkManager" in reset_src
-          and "systemctl restart iwd" in reset_src
+          and "systemctl start NetworkManager" in wifi_src
+          and "systemctl start iwd" in wifi_src
           and wifi_link,
-          "alioth-wifi-recover 跑 alioth-wifi-reset（unbind/bind 复位 + 重启 NM/iwd），"
-          "且脚本可执行、enable 链接在" if wifi_link else "缺 enable 链接")
+          "alioth-wifi-recover 在 steamos-manager 之后补启 NM/iwd，且有 enable 链接"
+          if wifi_link else "缺 enable 链接")
 except OSError as exc:
-    check("开机复位 QCA6390 并重启 NM/iwd", False, str(exc))
+    check("热重启后 Wi-Fi 恢复", False, str(exc))
 
 # 11c. Charger-mode hold. Plugging the charger into a powered-off phone makes
 #      the bootloader add androidboot.mode=charger; this unit holds the boot

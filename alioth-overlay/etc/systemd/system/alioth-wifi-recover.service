@@ -1,15 +1,12 @@
 [Unit]
-Description=Reset alioth QCA6390 Wi-Fi chip and restart NM/iwd at boot
-# The chip is unbind/bind-reset (re-probe + firmware re-download) before NM/iwd
-# are restarted onto the fresh wlan0 -- see the script for why a warm reboot
-# after a hard freeze can otherwise leave it returning malformed scan data.
+Description=Recover alioth Wi-Fi after steamos-manager on warm reboot
 After=steamos-manager.service NetworkManager.service
 Wants=NetworkManager.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/lib/steamos-arm/alioth-wifi-reset
+ExecStart=/bin/sh -c 'systemctl is-active --quiet NetworkManager || systemctl start NetworkManager; systemctl is-active --quiet iwd || systemctl start iwd'
 
 [Install]
 WantedBy=multi-user.target
