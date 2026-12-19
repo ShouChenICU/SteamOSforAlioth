@@ -17,8 +17,19 @@ WIFI_MARK=/run/konkr/wifi-was-connected
 WIFI_LAST=/run/konkr/wifi-last
 log() { echo "wifi-wake: $*"; }
 
+# The Wi-Fi interface as NetworkManager sees it, or empty if NM has none yet.
+# Do not hardcode wlan0: alioth-wifi-reset unbinds/binds ath11k at boot to
+# clear a post-freeze bad chip state, and the re-probe renumbers the netdev
+# (wlan0 -> wlan1 -> ..., seen 2026-12-19). The p2p device reports type
+# "wifi-p2p", so it never matches the exact "wifi" here. Resolved in watch()
+# with a retry, because right after a resume the interface can lag a moment.
+wifi_iface() {
+  nmcli -t -f DEVICE,TYPE device 2>/dev/null | awk -F: '$2=="wifi"{print $1; exit}'
+}
+WLAN=""
+
 wifi_connected() {
-  [[ $(nmcli -t -g GENERAL.STATE device show wlan0 2>/dev/null) == 100* ]]
+  [[ $(nmcli -t -g GENERAL.STATE device show "$WLAN" 2>/dev/null) == 100* ]]
 }
 
 wifi_wait() {  # wifi_wait <seconds>: true once connected
@@ -34,10 +45,10 @@ fast_scan() {
   local freq ssid i
   { read -r freq; read -r ssid; } <"$WIFI_LAST" 2>/dev/null || return 0
   [[ $freq =~ ^[0-9]+$ && -n $ssid ]] || return 0
-  # wlan0 comes back a moment after the resume; NetworkManager's own first
-  # scan may already be running (EBUSY), so try for a few seconds.
+  # The interface comes back a moment after the resume; NetworkManager's own
+  # first scan may already be running (EBUSY), so try for a few seconds.
   for ((i = 0; i < 20; i++)); do
-    iw dev wlan0 scan trigger freq "$freq" ssid "$ssid" >/dev/null 2>&1 && {
+    iw dev "$WLAN" scan trigger freq "$freq" ssid "$ssid" >/dev/null 2>&1 && {
       log "scanning $freq MHz for the last network"
       return 0
     }
@@ -49,10 +60,19 @@ fast_scan() {
 watch() {
   [[ -e $WIFI_MARK ]] || exit 0
   rm -f "$WIFI_MARK"
+  # Resolve the interface name now (it can lag a moment after the resume, and
+  # ath11k may have renumbered it) -- retry briefly, then last-resort wlan0.
+  local i
+  for ((i = 0; i < 10; i++)); do
+    WLAN="$(wifi_iface)"
+    [[ -n "$WLAN" ]] && break
+    sleep 0.5
+  done
+  [[ -n "$WLAN" ]] || WLAN=wlan0
   fast_scan
   wifi_wait 6 && exit 0
   log "not back 6 s after waking, starting a new scan"
-  iw dev wlan0 scan abort 2>/dev/null
+  iw dev "$WLAN" scan abort 2>/dev/null
   nmcli device wifi rescan 2>/dev/null
   wifi_wait 8 && { log "connected after the new scan"; exit 0; }
   log "still offline, turning it off and on"
