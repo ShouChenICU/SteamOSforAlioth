@@ -711,6 +711,29 @@ else:
               f"{len(moves)} 项，全部是运行期只读数据" if not bad
               else "包含启动关键路径: " + ", ".join(bad))
 
+    # 2026-12-19：Moonlight 的 HEVC 硬件解码全靠这个环境变量，而它当时是
+    # 手工 flatpak override 设到手机上的 —— 不写进 hub.py，刷新后就没了，
+    # 且没有任何报错：Moonlight-qt 6.2.0 的 initialize() 先按
+    # HEVC_DECODER_HINT 点名找解码器（app/streaming/video/ffmpeg.cpp），
+    # 找不到才走正常硬件选择；没有 hint，HEVC 要么软解、要么（若部署了
+    # 带 HEVC 广告 + 提交守卫的驱动）整片绿。VA-API 的 HEVC 路径差参考
+    # 图像集重建：NVENC 把它放在 SPS 里（sps_flag=1），VA-API 结构只给
+    # 数量（num_short_term_ref_pic_sets）和跳过提示（st_rps_bits），不给
+    # 内容。所以 hint 必须随 VIDEO_ACCEL_EXTRA 进镜像，每次登录由
+    # video-accel-sync 重新应用。症状（HEVC 没走硬件）离原因（dict 里少
+    # 一个键）很远，和 77-alioth-access.conf 那条同一类。
+    HUB = "steamos-overlay/usr/lib/steamos-arm/hub/hub.py"
+    try:
+        with io.open(HUB, encoding="utf-8") as fh:
+            hub_src = fh.read()
+    except OSError:
+        hub_src = ""
+    hint_ok = '"HEVC_DECODER_HINT": "hevc_v4l2m2m"' in hub_src
+    check("Moonlight 的 HEVC_DECODER_HINT 在 VIDEO_ACCEL_EXTRA 里", hint_ok,
+          "hub.py 必须给 Moonlight 配 env HEVC_DECODER_HINT=hevc_v4l2m2m，"
+          "否则刷新后 HEVC 不走 V4L2 硬件解码" if not hint_ok
+          else "VIDEO_ACCEL_EXTRA 里 Moonlight 带 HEVC_DECODER_HINT=hevc_v4l2m2m")
+
 print()
 if fails:
     print(f"{fails} 条断言失败")

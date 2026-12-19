@@ -954,7 +954,18 @@ def flatpak_video_accel(ref: str, spec: dict) -> list[str]:
 # it the override points at a driver the sandbox may not be allowed to use.)
 VIDEO_ACCEL_EXTRA = {
     "org.mozilla.firefox": {},
-    "com.moonlight_stream.Moonlight": {"gbm_nv12": True},
+    # Moonlight's HEVC goes to the kernel's V4L2 decoder, not to the VA-API
+    # driver: Moonlight-qt 6.2.0's FFmpegVideoDecoder::initialize() tries the
+    # decoder named by HEVC_DECODER_HINT before any hardware selection, and
+    # the sandbox FFmpeg has hevc_v4l2m2m. The VA-API HEVC path is blocked
+    # (NVENC keeps the short-term ref-pic set in the SPS; the VA-API struct
+    # carries only its count, never its contents -- see the plan doc's
+    # 2026-12-19 section), so without the hint HEVC would paint green or
+    # decode on the CPU. H.264 deliberately stays on VA-API: no H264 hint.
+    "com.moonlight_stream.Moonlight": {
+        "gbm_nv12": True,
+        "env": {"HEVC_DECODER_HINT": "hevc_v4l2m2m"},
+    },
 }
 
 
